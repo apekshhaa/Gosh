@@ -21,7 +21,7 @@ View your app in AI Studio: https://ai.studio/apps/87729507-06df-4f93-8449-79c0f
 
 ## Marketplace API foundation (development)
 
-The storefront loads approved marketplace listings from the API and keeps the existing static GOSH archive visible as a fallback. Seller listings are merged into the current product views without changing their layout. The API runs separately on port `4000`; Vite runs on port `3000`. The browser API base defaults to `http://localhost:4000/api/v1` and can be changed with the public `VITE_API_BASE_URL` setting. The server only accepts browser write requests whose `Origin` exactly matches `CLIENT_ORIGIN`; cookie authentication uses `credentials: include`, an HTTP-only SameSite=Strict cookie, and secure cookies in production. Deploy the frontend and API on the same site (although they may use different subdomains) for this strict-cookie setup; a cross-site deployment would require a separately reviewed cookie and CSRF configuration.
+The storefront loads approved marketplace listings from the API and does not fall back to static starter data when the API is unavailable. Product cards label seller listings by shop and locally authored archive items as GOSH Archive. Public listings include the approved shop name, city/state, and approval-derived verified status; seller storefronts use `/seller/<shop-name>-<seller-id>` and show currently available approved listings. Cart and checkout group items by seller; checkout remains one seller per order to match the backend transaction rule. The API runs separately on port `4000`; Vite runs on port `3000`. The browser API base defaults to `http://localhost:4000/api/v1` and can be changed with the public `VITE_API_BASE_URL` setting. The server only accepts browser write requests whose `Origin` exactly matches `CLIENT_ORIGIN`; cookie authentication uses `credentials: include`, an HTTP-only SameSite=Strict cookie, and secure cookies in production. Deploy the frontend and API on the same site (although they may use different subdomains) for this strict-cookie setup; a cross-site deployment would require a separately reviewed cookie and CSRF configuration.
 
 ### Install
 
@@ -48,7 +48,7 @@ New-Item -ItemType Directory -Force .data/mongo | Out-Null
 mongod --dbpath .data/mongo --bind_ip 127.0.0.1 --port 27017
 ```
 
-The sample `MONGODB_URI` and `MONGODB_TEST_URI` point at that local MongoDB instance. The test URI uses a separate database ending in `_test`; the test suite refuses any test database that does not use that suffix and clears test collections between cases.
+The development `MONGODB_URI` points at that local standalone database. Transaction-dependent suites use a separate Atlas replica-set URI in `MONGODB_TEST_URI`, with database name exactly `gosh_marketplace_test`; they do not fall back to `MONGODB_URI`. The test guard rejects a missing URI, a wrong database name, reuse of the exact application URI, or a server without transaction support. The transaction suites clear collections in the dedicated test database between cases, so never point this variable at production or data you need to keep. Unit-only suites use an in-memory database.
 
 ### Run the app and tests
 
@@ -90,7 +90,11 @@ The API provides these authenticated endpoints:
 | `POST` | `/api/v1/admin/products/:id/approve` | Admin; requires `{ "reason": "..." }` |
 | `POST` | `/api/v1/admin/products/:id/reject` | Admin; requires `{ "reason": "..." }` |
 
-Listing creation accepts `title`, `description`, `category` (department: `womens`, `mens`, `children`, or `accessories`), `subcategory` (such as `tops`, `skirts`, or `dresses`), optional `brand`, `size`, `condition` (`pristine`, `excellent`, `very_good`, or `good`), `pricePaise` (positive integer), optional `imageUrls`, and optional positive integer `inventory` (defaults to one). For development, upload image data through the image endpoint and use its returned `imageUrl`; image files are signature checked and stored under `server/uploads/<seller-id>/` with generated names. Listing updates accept only images uploaded by that seller. Local image storage is intentionally disabled in production (`503`) until a production image-storage provider is configured. The API does not accept client file paths. Editing an approved listing sends it back to `pending_review`; sellers cannot set moderation status or review fields. Admin approval and rejection both require a reason and record the reviewer and decision timestamp; rejection reasons remain available on the seller's listing.
+Listing creation accepts `title`, `description`, `category` (department: `womens`, `mens`, `children`, or `accessories`), `subcategory` (such as `tops`, `skirts`, or `dresses`), optional `brand`, `size`, `condition` (`pristine`, `excellent`, `very_good`, or `good`), `pricePaise` (positive integer), optional `imageUrls`, and optional positive integer `inventory` (defaults to one). The authenticated image endpoint validates JPEG, PNG, and WebP signatures and limits images to 5 MB. In development, `IMAGE_STORAGE_PROVIDER=local` stores generated files in the server-owned `server/uploads/<seller-id>/` directory and returns an API image URL. That directory is ignored by Git and is for local development only; it is not durable hosting storage.
+
+For production, configure Supabase Storage explicitly with `IMAGE_STORAGE_PROVIDER=supabase`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, and `SUPABASE_STORAGE_BUCKET`. Create a **public** bucket with that name; the service-role key stays in the backend environment and is never sent to the browser. Production startup rejects local storage or an incomplete/non-HTTPS Supabase configuration. The optional adapter uses the Supabase Storage HTTP API without adding a package dependency. As of December 2026, the [Supabase Free plan](https://supabase.com/docs/guides/platform/billing-on-supabase) includes 1 GB of file storage and 5 GB of egress; keep the project on the Free plan and do not enable paid upgrades/add-ons. Usage beyond Free-plan limits must not be handled by upgrading or enabling billing without approval. Free-tier capacity/availability is limited, so this is a no-cost option within its current quotas, not a production SLA.
+
+Listing updates accept only images uploaded by that seller. When editing without choosing a replacement photo, the existing photo is retained. The API does not accept client file paths. Editing an approved listing sends it back to `pending_review`; sellers cannot set moderation status or review fields. Admin approval and rejection both require a reason and record the reviewer and decision timestamp; rejection reasons remain available on the seller's listing.
 
 The shop, homepage edit, and women's collection use the combined API listings and the original static catalog. If the API is unavailable, the collection view shows the original archive and provides a retry action. Product detail URLs for API listings use their MongoDB ids; static product routes continue working. The About page links to the `/seller` workspace, where users can sign in, see their application status, and approved sellers can submit and archive listings. New seller applications still go through the documented GOSH application process so the current seller terms can be presented before acceptance. The existing cart and wishlist remain browser-local conveniences and do not represent checkout or payment functionality.
 
@@ -137,13 +141,25 @@ Payout eligibility requires confirmed payment, submitted shipment, independent d
 
 Inventory reservations and order persistence now run in a MongoDB transaction, with an expiry worker that reconciles pending Cashfree sandbox orders before releasing stock and an idempotent transaction-backed buyer cancellation path for eligible unpaid orders. The current local MongoDB is standalone and cannot provide multi-document transactions: order creation and recovery therefore fail closed, and transaction-backed order tests cannot pass on this topology. The worker deliberately keeps reservations when provider state is ambiguous. Use a MongoDB replica set and run the full transaction test suite before relying on this behavior. Live sales remain disabled; production recovery, payment, refund, settlement, backup, monitoring, and operational procedures are not yet verified or complete.
 
-For the local tests, run MongoDB using the instructions above, then set the test database URI and run Vitest:
+Unit-only suites use in-memory MongoDB instances and do not need a database URI. Run them explicitly:
 
 ```powershell
-$env:MONGODB_TEST_URI = 'mongodb://127.0.0.1:27017/gosh_marketplace_test'
-npm --prefix server test
-Remove-Item Env:MONGODB_TEST_URI
+npm --prefix server run test -- test/auth.test.ts test/admin.test.ts test/frontend-api.test.ts test/testDatabase.test.ts test/env.test.ts test/workerHealth.test.ts
 ```
+
+### Atlas transaction test workflow
+
+Transaction tests require a dedicated MongoDB Atlas test database. They do not fall back to `MONGODB_URI` and do not use MongoDB Memory Server.
+
+Set `MONGODB_TEST_URI` in `server/.env` with an Atlas SRV URI whose database name is exactly `gosh_marketplace_test`. Never place credentials in source control or commit `server/.env`.
+
+Run only the transaction-dependent suite:
+
+```powershell
+npm --prefix server run test:transactions
+```
+
+The command validates the Atlas URI, exact test database name, replica-set topology, transaction-capable wire version, commit/rollback behavior, order and inventory transactions, settlement flows, and test-database isolation. Configure `MONGODB_TEST_URI` only for an Atlas cluster/database dedicated to tests; the suite never falls back to `MONGODB_URI`. Do not run the full suite until this URI validates and the test cluster is reachable.
 
 ### Provision the first administrator
 
@@ -160,5 +176,37 @@ Remove-Item Env:ADMIN_NAME, Env:ADMIN_EMAIL, Env:ADMIN_PASSWORD
 ```
 
 Use the real operator email and a unique password at execution time. The sample values above are examples only. The command uses `MONGODB_URI` from `server/.env` and must be run by a trusted operator with access to that environment.
+
+### Change the administrator credentials
+
+After the first administrator has been created, update it through the confirmed server-side command. It verifies the current password before changing the name, email, or password, rejects an email already used by another account, and invalidates existing sessions.
+
+```powershell
+npm --prefix server run build
+$secureCurrentPassword = Read-Host 'Current admin password' -AsSecureString
+$env:ADMIN_CURRENT_PASSWORD = [System.Net.NetworkCredential]::new('', $secureCurrentPassword).Password
+$env:ADMIN_NEW_NAME = 'Marketplace Administrator'
+$env:ADMIN_NEW_EMAIL = 'new-admin@example.com'
+$secureNewPassword = Read-Host 'New admin password (16+ characters)' -AsSecureString
+$env:ADMIN_NEW_PASSWORD = [System.Net.NetworkCredential]::new('', $secureNewPassword).Password
+npm --prefix server run admin:update -- --confirm
+Remove-Item Env:ADMIN_CURRENT_PASSWORD, Env:ADMIN_NEW_NAME, Env:ADMIN_NEW_EMAIL, Env:ADMIN_NEW_PASSWORD
+```
+
+Omit any `ADMIN_NEW_*` variable that you do not want to change. All three can be changed together. Never put passwords directly in source files or shell history.
+
+To replace the administrator with an existing account, set `ADMIN_REPLACE_EXISTING=true`. This promotes that account to admin and demotes the current administrator to buyer in one replica-set transaction. It requires confirmation and the current administrator password.
+
+### Operations and account lifecycle
+
+The [backup and restore runbook](docs/BACKUP_RESTORE_RUNBOOK.md) describes an administrator-run encrypted logical backup and isolated restore drill. It has not been executed against production; approve storage, retention, RPO/RTO and access controls before relying on it. The [account lifecycle requirements](docs/ACCOUNT_LIFECYCLE_REQUIREMENTS.md) document verification, recovery, deletion and retention work that remains before launch. See the [production readiness audit](docs/PRODUCTION_READINESS_AUDIT.md) for deployment, monitoring and financial limitations.
+
+`/api/v1/health` is liveness. `/api/v1/health/ready` requires a reachable transaction-capable replica set and a recent successful inventory recovery worker run. Neither endpoint replaces deployment-level alerting or a restore drill.
+
+### Local browser acceptance tests
+
+Install dependencies with `npm install`, install Microsoft Edge locally, then run `npm run test:e2e`. This builds the backend, starts Vite and an API process on loopback, and tests against a fresh MongoDB Memory Server replica set. The API refuses to start unless Playwright sets its explicit test-only guard, overrides the database URI before loading server configuration, seeds isolated fixture accounts/listings, and hard-sets payments to disabled. Stopping the test run discards the database and fixtures. No `.env` file or production service is read or written. The workflow requires a working local MongoDB Memory Server binary; Edge is selected via Playwright's `msedge` channel.
+
+Screenshots are written to the ignored `test-results/screenshots` directory at 1440, 1280, 768 and 390 CSS pixels. Browser tests include basic DOM/keyboard assertions and representative contrast checks; they are not a complete accessibility audit or a substitute for manual assistive-technology review.
 
 Run `npm run lint`, `npm --prefix server run build`, `npm --prefix server test`, and `npm run build` for type, test, and production-bundle checks. The frontend production build may use Vite's default `dist` directory. Set `COOKIE_SECURE=true`, configure `CLIENT_ORIGIN` and `VITE_API_BASE_URL` for the deployed origins, configure a production image-storage provider, and serve both apps over HTTPS before production use.

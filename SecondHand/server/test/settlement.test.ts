@@ -1,6 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import mongoose from 'mongoose';
-import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import request from 'supertest';
 import bcrypt from 'bcryptjs';
 import crypto from 'node:crypto';
@@ -16,11 +15,15 @@ import { Payout } from '../src/models/Payout.js';
 import { PayoutAdjustment } from '../src/models/PayoutAdjustment.js';
 import { evaluatePayoutEligibility } from '../src/payouts/eligibility.js';
 import { ensurePayoutRecord } from '../src/payouts/ledger.js';
+import { ATLAS_TEST_DATABASE_NAME, connectAtlasTestDatabase } from '../src/db/testDatabase.js';
 
-let mongo: MongoMemoryReplSet;
-beforeAll(async () => { mongo = await MongoMemoryReplSet.create({ replSet: { count: 1 } }); await mongoose.connect(mongo.getUri()); });
-afterEach(async () => { await Promise.all(Object.values(mongoose.connection.collections).map((collection) => collection.deleteMany({}))); env.COURIER_WEBHOOK_SECRET = undefined; });
-afterAll(async () => { await mongoose.disconnect(); await mongo.stop(); });
+beforeAll(async () => { await connectAtlasTestDatabase(process.env.MONGODB_TEST_URI, process.env.MONGODB_URI); });
+afterEach(async () => {
+  if (mongoose.connection.name !== ATLAS_TEST_DATABASE_NAME) throw new Error('Refusing test cleanup outside gosh_marketplace_test');
+  await Promise.all(Object.values(mongoose.connection.collections).map((collection) => collection.deleteMany({})));
+  env.COURIER_WEBHOOK_SECRET = undefined;
+});
+afterAll(async () => { await mongoose.disconnect(); });
 
 const origin = 'http://localhost:3000';
 const post = (path: string) => request(app).post(path).set('Origin', origin);
@@ -45,6 +48,41 @@ describe('shipment, delivery verification and payout ledger', () => {
     expect(submitted.body.payoutTriggered).toBe(false);
     expect(await DeliveryVerification.findOne({ order: order._id })).toMatchObject({ status: 'unverified' });
     expect(await evaluatePayoutEligibility(order)).toMatchObject({ eligible: false, reason: 'delivery_not_verified' });
+    const duplicate = await post(`/api/v1/orders/seller/${order.id}/shipment`).set('Cookie', seller.cookie).send({ courierName: 'Local Courier', trackingId: 'TRACK-TWO', shippedAt: new Date().toISOString() });
+    expect(duplicate.status).toBe(409);
+    expect(await Shipment.countDocuments({ order: order._id })).toBe(1);
+    expect((await Order.findById(order._id))?.status).toBe('shipped');
+  });
+
+  it('rejects shipment for ineligible order states without writing shipment records', async () => {
+    const seller = await approvedSeller('shipment-state-seller@example.com');
+    const cases: Array<{ name: string; paymentStatus: string; status?: string; disputeStatus?: string }> = [
+      { name: 'unpaid', paymentStatus: 'unpaid' },
+      { name: 'expired', paymentStatus: 'expired' },
+      { name: 'refunded', paymentStatus: 'refunded' },
+      { name: 'cancelled', paymentStatus: 'paid', status: 'cancelled' },
+      { name: 'disputed', paymentStatus: 'paid', disputeStatus: 'open' },
+      { name: 'already shipped', paymentStatus: 'paid', status: 'shipped' },
+    ];
+
+    for (const [index, testCase] of cases.entries()) {
+      const buyer = await account(`shipment-state-buyer-${index}@example.com`);
+      const order = await paidOrder(buyer.id, seller.id);
+      const update = {
+        paymentStatus: testCase.paymentStatus,
+        ...(testCase.status ? { status: testCase.status } : {}),
+        ...(testCase.disputeStatus ? { disputeStatus: testCase.disputeStatus } : {}),
+      };
+      await Order.updateOne({ _id: order._id }, { $set: update });
+      const response = await post(`/api/v1/orders/seller/${order.id}/shipment`).set('Cookie', seller.cookie).send({
+        courierName: 'Local Courier',
+        trackingId: `TRACK-STATE-${index}`,
+        shippedAt: new Date().toISOString(),
+      });
+      expect(response.status, testCase.name).toBe(409);
+      expect(await Shipment.exists({ order: order._id }), testCase.name).toBeNull();
+      expect((await Order.findById(order._id))?.status, testCase.name).toBe(update.status ?? 'pending_fulfillment');
+    }
   });
 
   it('validates courier signatures and makes delivery webhook processing idempotent', async () => {

@@ -7,15 +7,37 @@ import { app } from '../src/app.js';
 import { User } from '../src/models/User.js';
 import { SellerProfile } from '../src/models/SellerProfile.js';
 import { Product } from '../src/models/Product.js';
+import { getInventoryRecoveryWorkerHealth, startInventoryRecoveryWorker } from '../src/workers/inventoryRecovery.js';
 
 let mongo: MongoMemoryReplSet;
+let workerTimer: ReturnType<typeof setInterval> | undefined;
 beforeAll(async () => { mongo = await MongoMemoryReplSet.create({ replSet: { count: 1 } }); await mongoose.connect(mongo.getUri()); });
 afterEach(async () => { await Promise.all(Object.values(mongoose.connection.collections).map((collection) => collection.deleteMany({}))); });
-afterAll(async () => { await mongoose.disconnect(); await mongo.stop(); });
+afterAll(async () => { if (workerTimer) clearInterval(workerTimer); await mongoose.disconnect(); await mongo.stop(); });
 
 const post = (path: string) => request(app).post(path).set('Origin', 'http://localhost:3000');
 
 describe('admin dashboard APIs', () => {
+  it('keeps liveness independent and readiness gated on database transactions and worker recovery', async () => {
+    expect((await request(app).get('/api/v1/health')).status).toBe(200);
+    const notReady = await request(app).get('/api/v1/health/ready');
+    expect(notReady.status).toBe(503);
+    expect(notReady.body).toMatchObject({ database: 'connected', transactions: 'supported', inventoryWorker: { started: false, healthy: false } });
+
+    workerTimer = startInventoryRecoveryWorker(60_000);
+    let ready;
+    const deadline = Date.now() + 5000;
+    do {
+      ready = await request(app).get('/api/v1/health/ready');
+      if (ready.status === 200) break;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    } while (Date.now() < deadline);
+    expect(ready.status).toBe(200);
+    expect(ready.body.inventoryWorker).toMatchObject({ started: true, running: false, healthy: true, lastResult: { examined: 0, released: 0, awaitingProvider: 0 } });
+    expect(JSON.stringify(ready.body)).not.toMatch(/mongodb(?:\+srv)?:\/\/|password|secret|token/i);
+    expect(getInventoryRecoveryWorkerHealth().healthy).toBe(true);
+  });
+
   it('protects overview and users and excludes password/session secrets', async () => {
     const buyer = await register('dashboard-buyer@example.com');
     const admin = await makeAdmin('dashboard-admin@example.com');
@@ -43,6 +65,23 @@ describe('admin dashboard APIs', () => {
     const reinstated = await post(`/api/v1/admin/sellers/${profile.id}/reinstate`).set('Cookie', admin.cookie).send({});
     expect(reinstated.status).toBe(200);
     expect((await User.findById(seller.id))?.status).toBe('active');
+  });
+
+  it('rolls back seller profile state if the corresponding account transition cannot commit', async () => {
+    const seller = await register('dashboard-inconsistent-seller@example.com');
+    const profile = await SellerProfile.create({ user: seller.id, displayName: 'Inconsistent Closet', legalName: 'Seller Rao', address: { line1: '12 Market Road', city: 'Pune', state: 'Maharashtra', postalCode: '411001' }, status: 'approved', agreementVersion: 'v1', agreementAcceptedAt: new Date() });
+    await User.updateOne({ _id: seller.id }, { $set: { role: 'seller', status: 'closed' } });
+    const admin = await makeAdmin('inconsistent-suspension-admin@example.com');
+
+    const suspended = await post(`/api/v1/admin/sellers/${profile.id}/suspend`).set('Cookie', admin.cookie).send({ reason: 'Suspension should roll back on inconsistent account state.' });
+    expect(suspended.status).toBe(409);
+    expect((await SellerProfile.findById(profile.id))?.status).toBe('approved');
+
+    await SellerProfile.updateOne({ _id: profile.id }, { $set: { status: 'suspended' } });
+    await User.updateOne({ _id: seller.id }, { $set: { status: 'active' } });
+    const reinstated = await post(`/api/v1/admin/sellers/${profile.id}/reinstate`).set('Cookie', admin.cookie).send({});
+    expect(reinstated.status).toBe(409);
+    expect((await SellerProfile.findById(profile.id))?.status).toBe('suspended');
   });
 
   it('returns pending product moderation data only to admins', async () => {

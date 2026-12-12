@@ -1,6 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import mongoose from 'mongoose';
-import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import request from 'supertest';
 import bcrypt from 'bcryptjs';
 import { app } from '../src/app.js';
@@ -8,22 +7,17 @@ import { User } from '../src/models/User.js';
 import { SellerProfile } from '../src/models/SellerProfile.js';
 import { Product } from '../src/models/Product.js';
 import { Order } from '../src/models/Order.js';
+import { PaymentAttempt } from '../src/models/PaymentAttempt.js';
+import { ATLAS_TEST_DATABASE_NAME, connectAtlasTestDatabase } from '../src/db/testDatabase.js';
 
-let mongo: MongoMemoryReplSet;
 beforeAll(async () => {
-  const uri = process.env.MONGODB_TEST_URI;
-  if (uri) {
-    if (!new URL(uri).pathname.slice(1).endsWith('_test')) throw new Error('MONGODB_TEST_URI must use a database name ending in _test');
-    await mongoose.connect(uri);
-    const hello = await mongoose.connection.db!.admin().command({ hello: 1 });
-    if (hello.setName) return;
-    await mongoose.disconnect();
-  }
-  mongo = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
-  await mongoose.connect(mongo.getUri());
+  await connectAtlasTestDatabase(process.env.MONGODB_TEST_URI, process.env.MONGODB_URI);
 });
-afterEach(async () => { await Promise.all(Object.values(mongoose.connection.collections).map((collection) => collection.deleteMany({}))); });
-afterAll(async () => { await mongoose.disconnect(); if (mongo) await mongo.stop(); });
+afterEach(async () => {
+  if (mongoose.connection.name !== ATLAS_TEST_DATABASE_NAME) throw new Error('Refusing test cleanup outside gosh_marketplace_test');
+  await Promise.all(Object.values(mongoose.connection.collections).map((collection) => collection.deleteMany({})));
+});
+afterAll(async () => { await mongoose.disconnect(); });
 
 const post = (path: string) => request(app).post(path).set('Origin', 'http://localhost:3000');
 const patch = (path: string) => request(app).patch(path).set('Origin', 'http://localhost:3000');
@@ -67,6 +61,39 @@ describe('orders and inventory', () => {
     expect(tampered.status).toBe(400);
   });
 
+  it('rejects invalid quantities, mixed sellers, and suspended sellers without reserving inventory', async () => {
+    const buyer = await account('invalid-order-buyer@example.com');
+    const sellerOne = await approvedSeller('mixed-seller-one@example.com');
+    const sellerTwo = await approvedSeller('mixed-seller-two@example.com');
+    const first = await Product.create({ ...listing, seller: sellerOne.id });
+    const second = await Product.create({ ...listing, seller: sellerTwo.id });
+
+    const zeroQuantity = await post('/api/v1/orders').set('Cookie', buyer.cookie).set('Idempotency-Key', 'quantity-zero-001').send({ items: [{ productId: first.id, quantity: 0 }] });
+    const tooMany = await post('/api/v1/orders').set('Cookie', buyer.cookie).set('Idempotency-Key', 'quantity-many-001').send({ items: [{ productId: first.id, quantity: 21 }] });
+    const mixed = await post('/api/v1/orders').set('Cookie', buyer.cookie).set('Idempotency-Key', 'mixed-sellers-001').send({ items: [{ productId: first.id, quantity: 1 }, { productId: second.id, quantity: 1 }] });
+    expect(zeroQuantity.status).toBe(400);
+    expect(tooMany.status).toBe(400);
+    expect(mixed.status).toBe(400);
+
+    await SellerProfile.updateOne({ user: sellerOne.id }, { $set: { status: 'suspended' } });
+    await User.updateOne({ _id: sellerOne.id }, { $set: { status: 'suspended' } });
+    const suspended = await post('/api/v1/orders').set('Cookie', buyer.cookie).set('Idempotency-Key', 'suspended-seller-001').send({ items: [{ productId: first.id, quantity: 1 }] });
+    expect(suspended.status).toBe(409);
+    expect((await Product.findById(first.id))?.inventory).toBe(1);
+    expect((await Product.findById(second.id))?.inventory).toBe(1);
+    expect(await Order.countDocuments()).toBe(0);
+  });
+
+  it('rejects insufficient stock without creating an order or partially reserving stock', async () => {
+    const buyer = await account('stock-buyer@example.com');
+    const seller = await approvedSeller('stock-seller@example.com');
+    const product = await Product.create({ ...listing, seller: seller.id, inventory: 2 });
+    const response = await post('/api/v1/orders').set('Cookie', buyer.cookie).set('Idempotency-Key', 'insufficient-stock-001').send({ items: [{ productId: product.id, quantity: 3 }] });
+    expect(response.status).toBe(409);
+    expect((await Product.findById(product.id))?.inventory).toBe(2);
+    expect(await Order.countDocuments()).toBe(0);
+  });
+
   it('uses atomic conditional inventory updates under contention and enforces idempotency payloads', async () => {
     const one = await account('race-one@example.com'); const two = await account('race-two@example.com'); const seller = await approvedSeller('race-seller@example.com');
     const product = await Product.create({ ...listing, seller: seller.id });
@@ -77,6 +104,46 @@ describe('orders and inventory', () => {
     const replayKey = race[0]!.status === 201 ? 'race-one-0001' : 'race-two-0001'; const winner = race[0]!.status === 201 ? one : two;
     expect((await buy(winner, replayKey)).status).toBe(200);
     expect((await post('/api/v1/orders').set('Cookie', winner.cookie).set('Idempotency-Key', replayKey).send({ items: [{ productId: product.id, quantity: 2 }] })).status).toBe(409);
+    expect((await Product.findById(product.id))?.inventory).toBeGreaterThanOrEqual(0);
+  });
+
+  it('cancels unpaid reservations exactly once under concurrent retries and rejects expired or active-payment cancellation', async () => {
+    const buyer = await account('cancel-buyer@example.com');
+    const seller = await approvedSeller('cancel-seller@example.com');
+    const product = await Product.create({ ...listing, seller: seller.id, inventory: 2 });
+    const orderResponse = await post('/api/v1/orders').set('Cookie', buyer.cookie).set('Idempotency-Key', 'cancel-unpaid-001').send({ items: [{ productId: product.id, quantity: 1 }] });
+    const orderId = orderResponse.body.order._id as string;
+    expect((await Product.findById(product.id))?.inventory).toBe(1);
+
+    const cancellations = await Promise.all([
+      post(`/api/v1/orders/${orderId}/cancel`).set('Cookie', buyer.cookie).send({}),
+      post(`/api/v1/orders/${orderId}/cancel`).set('Cookie', buyer.cookie).send({}),
+    ]);
+    expect(cancellations.map((response) => response.status)).toEqual([200, 200]);
+    expect(cancellations.filter((response) => response.body.replayed === true)).toHaveLength(1);
+    const cancelled = await Order.findById(orderId);
+    expect(cancelled).toMatchObject({ status: 'cancelled', reservationReleaseReason: 'buyer_cancelled' });
+    expect(cancelled?.inventoryReleasedAt).toBeInstanceOf(Date);
+    expect((await Product.findById(product.id))?.inventory).toBe(2);
+    await Order.updateOne({ _id: orderId }, { $set: { paymentStatus: 'paid' } });
+    expect((await patch(`/api/v1/orders/seller/${orderId}/status`).set('Cookie', seller.cookie).send({ status: 'processing' })).status).toBe(409);
+    const third = await post(`/api/v1/orders/${orderId}/cancel`).set('Cookie', buyer.cookie).send({});
+    expect(third.status).toBe(200);
+    expect(third.body.replayed).toBe(true);
+    expect((await Product.findById(product.id))?.inventory).toBe(2);
+
+    const expiredResponse = await post('/api/v1/orders').set('Cookie', buyer.cookie).set('Idempotency-Key', 'cancel-expired-001').send({ items: [{ productId: product.id, quantity: 1 }] });
+    const expiredId = expiredResponse.body.order._id as string;
+    await Order.updateOne({ _id: expiredId }, { $set: { reservationExpiresAt: new Date(Date.now() - 1) } });
+    expect((await post(`/api/v1/orders/${expiredId}/cancel`).set('Cookie', buyer.cookie).send({})).status).toBe(409);
+    expect((await Product.findById(product.id))?.inventory).toBe(1);
+
+    const activeResponse = await post('/api/v1/orders').set('Cookie', buyer.cookie).set('Idempotency-Key', 'cancel-active-payment-001').send({ items: [{ productId: product.id, quantity: 1 }] });
+    const activeId = activeResponse.body.order._id as string;
+    const activeOrder = await Order.findById(activeId);
+    await PaymentAttempt.create({ order: activeId, buyer: buyer.id, provider: 'cashfree', idempotencyKey: 'active-payment-001', amountPaise: activeOrder!.totalPaise, currency: 'INR', providerOrderId: 'active-payment-provider-order', status: 'pending', expiresAt: activeOrder!.reservationExpiresAt });
+    expect((await post(`/api/v1/orders/${activeId}/cancel`).set('Cookie', buyer.cookie).send({})).status).toBe(409);
+    expect((await Product.findById(product.id))?.inventory).toBe(0);
   });
 
   it('restricts seller and admin routes, checks seller ownership, validates transitions and audits admin oversight', async () => {

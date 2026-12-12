@@ -10,15 +10,17 @@ import { calculateCommission } from '../src/payments/commission.js';
 import { app } from '../src/app.js';
 import request from 'supertest';
 import mongoose from 'mongoose';
+import { ATLAS_TEST_DATABASE_NAME, connectAtlasTestDatabase } from '../src/db/testDatabase.js';
 
 const origin = 'http://localhost:3000';
 const secret = 'test-webhook-secret-not-a-real-provider-secret';
 beforeAll(async () => {
-  const uri = process.env.MONGODB_TEST_URI || 'mongodb://127.0.0.1:27017/gosh_marketplace_test';
-  if (!new URL(uri).pathname.slice(1).endsWith('_test')) throw new Error('MONGODB_TEST_URI must use a database name ending in _test');
-  await mongoose.connect(uri);
+  await connectAtlasTestDatabase(process.env.MONGODB_TEST_URI, process.env.MONGODB_URI);
 });
-afterEach(async () => { await Promise.all(Object.values(mongoose.connection.collections).map((collection) => collection.deleteMany({}))); });
+afterEach(async () => {
+  if (mongoose.connection.name !== ATLAS_TEST_DATABASE_NAME) throw new Error('Refusing test cleanup outside gosh_marketplace_test');
+  await Promise.all(Object.values(mongoose.connection.collections).map((collection) => collection.deleteMany({})));
+});
 afterAll(async () => { await mongoose.disconnect(); });
 afterEach(() => { env.CASHFREE_WEBHOOK_SECRET = undefined; });
 

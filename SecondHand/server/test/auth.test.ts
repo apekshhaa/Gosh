@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import mongoose from 'mongoose';
-import { MongoMemoryServer } from 'mongodb-memory-server';
+import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import request from 'supertest';
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
@@ -10,9 +10,9 @@ import { SellerProfile } from '../src/models/SellerProfile.js';
 import { Product } from '../src/models/Product.js';
 import { getSessionCookieOptions } from '../src/routes/auth.js';
 
-let mongo: MongoMemoryServer;
+let mongo: MongoMemoryReplSet;
 beforeAll(async () => {
-  mongo = await MongoMemoryServer.create();
+  mongo = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
   await mongoose.connect(mongo.getUri());
   await Promise.all(Object.values(mongoose.connection.collections).map((collection) => collection.deleteMany({})));
 });
@@ -179,8 +179,14 @@ describe('marketplace schemas and authorization', () => {
     expect(approved.body.application.status).toBe('approved');
     expect(approved.body.application.reviewedBy).toBeTruthy();
     expect((await User.findById(user.id))?.role).toBe('seller');
+    const originalToken = sellerCookie.match(/gosh_session=([^;]+)/)?.[1];
+    expect(originalToken && (jwt.decode(originalToken) as { ver?: number }).ver).toBe(0);
+    expect((await User.findById(user.id).select('+sessionVersion'))?.sessionVersion).toBe(1);
     const product = await Product.create({ seller: user.id, title: 'Pre-loved cotton shirt', description: 'A clean and carefully worn cotton shirt.', category: 'tops', size: 'M', condition: 'excellent', pricePaise: 125000 });
-    const sellerRead = await request(app).get(`/api/v1/seller/products/${product.id}`).set('Cookie', sellerCookie);
+    const staleSessionRead = await request(app).get(`/api/v1/seller/products/${product.id}`).set('Cookie', sellerCookie);
+    expect(staleSessionRead.status).toBe(401);
+    const renewed = await apiPost('/api/v1/auth/login').send({ email: 'approved@example.com', password: 'secure-password-123' });
+    const sellerRead = await request(app).get(`/api/v1/seller/products/${product.id}`).set('Cookie', renewed.headers['set-cookie'] as string);
     expect(sellerRead.status).toBe(200);
   });
 
@@ -250,7 +256,8 @@ async function loginAs(email: string) {
 
 async function register(email: string) {
   const response = await apiPost('/api/v1/auth/register').send({ name: 'Test Applicant', email, password: 'secure-password-123' });
-  return { user: response.body.user as { id: string }, cookie: response.headers['set-cookie'] as string };
+  const cookieHeader = response.headers['set-cookie'];
+  return { user: response.body.user as { id: string }, cookie: Array.isArray(cookieHeader) ? cookieHeader[0]! : cookieHeader as string };
 }
 
 async function createAdmin(email: string) {
