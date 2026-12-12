@@ -32,6 +32,9 @@ dump/
 *.sqlite3
 *.db
 *.db-*
+.audit-*.json
+.npm-audit-cache/
+dist-security-audit/
 
 # Preserved storefront assets
 !assets/

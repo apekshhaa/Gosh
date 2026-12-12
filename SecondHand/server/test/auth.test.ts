@@ -1,24 +1,20 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import mongoose from 'mongoose';
-import { MongoMemoryServer } from 'mongodb-memory-server';
+import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import request from 'supertest';
 import jwt from 'jsonwebtoken';
+import bcrypt from 'bcryptjs';
 import { app } from '../src/app.js';
 import { User } from '../src/models/User.js';
 import { SellerProfile } from '../src/models/SellerProfile.js';
 import { Product } from '../src/models/Product.js';
+import { getSessionCookieOptions } from '../src/routes/auth.js';
 
-let mongo: MongoMemoryServer;
+let mongo: MongoMemoryReplSet;
 beforeAll(async () => {
-  const testUri = process.env.MONGODB_TEST_URI;
-  if (testUri) {
-    const databaseName = new URL(testUri).pathname.slice(1);
-    if (!databaseName.endsWith('_test')) throw new Error('MONGODB_TEST_URI must use a database name ending in _test');
-    await mongoose.connect(testUri);
-  } else {
-    mongo = await MongoMemoryServer.create();
-    await mongoose.connect(mongo.getUri());
-  }
+  mongo = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
+  await mongoose.connect(mongo.getUri());
+  await Promise.all(Object.values(mongoose.connection.collections).map((collection) => collection.deleteMany({})));
 });
 afterEach(async () => { await Promise.all(Object.values(mongoose.connection.collections).map((collection) => collection.deleteMany({}))); });
 afterAll(async () => { await mongoose.disconnect(); if (mongo) await mongo.stop(); });
@@ -66,6 +62,45 @@ describe('authentication', () => {
     expect(ok.headers['set-cookie'][0]).toContain('HttpOnly');
     expect(bad.status).toBe(401);
     expect(bad.body.error).toBe('Invalid email or password');
+  });
+
+  it('persists a production login session with SameSite=None and Secure cookies', async () => {
+    const options = getSessionCookieOptions('production', true);
+    expect(options).toMatchObject({ httpOnly: true, secure: true, sameSite: 'none', path: '/' });
+  });
+
+  it('distinguishes missing and invalid login fields', async () => {
+    expect((await apiPost('/api/v1/auth/login').send({ password: 'x' })).status).toBe(400);
+    expect((await apiPost('/api/v1/auth/login').send({ email: 'valid@example.com' })).status).toBe(400);
+    expect((await apiPost('/api/v1/auth/login').send({ email: 'not-an-email', password: 'x' })).status).toBe(400);
+    expect((await apiPost('/api/v1/auth/login').send({ email: 'valid@example.com', password: 'x', unexpected: true })).status).toBe(400);
+  });
+
+  it('rejects unknown login users with a non-disclosing credential error', async () => {
+    const unknown = await apiPost('/api/v1/auth/login').send({ email: 'unknown@example.com', password: 'secure-password-123' });
+    expect(unknown.status).toBe(401);
+    expect(unknown.body.error).toBe('Invalid email or password');
+  });
+
+  it('allows login cookies for the configured frontend origin', async () => {
+    await apiPost('/api/v1/auth/register').send({ name: 'Cors User', email: 'cors@example.com', password: 'secure-password-123' });
+    const response = await request(app).post('/api/v1/auth/login').set('Origin', 'http://localhost:3000').send({ email: 'cors@example.com', password: 'secure-password-123' });
+    expect(response.status).toBe(200);
+    expect(response.headers['access-control-allow-origin']).toBe('http://localhost:3000');
+    expect(response.headers['access-control-allow-credentials']).toBe('true');
+  });
+
+  it('allows login passwords shorter than the registration minimum', async () => {
+    const user = await User.create({
+      name: 'Short Password User',
+      email: 'short-password@example.com',
+      passwordHash: await bcrypt.hash('short1', 4),
+      role: 'buyer',
+    });
+    const response = await apiPost('/api/v1/auth/login').send({ email: 'SHORT-PASSWORD@example.com', password: 'short1' });
+    expect(response.status).toBe(200);
+    expect(response.body.user).toMatchObject({ id: user.id, email: 'short-password@example.com', role: 'buyer' });
+    expect(response.headers['set-cookie'][0]).toContain('gosh_session=');
   });
 
   it('requires authentication for current user and returns the signed-in user', async () => {
@@ -144,8 +179,14 @@ describe('marketplace schemas and authorization', () => {
     expect(approved.body.application.status).toBe('approved');
     expect(approved.body.application.reviewedBy).toBeTruthy();
     expect((await User.findById(user.id))?.role).toBe('seller');
+    const originalToken = sellerCookie.match(/gosh_session=([^;]+)/)?.[1];
+    expect(originalToken && (jwt.decode(originalToken) as { ver?: number }).ver).toBe(0);
+    expect((await User.findById(user.id).select('+sessionVersion'))?.sessionVersion).toBe(1);
     const product = await Product.create({ seller: user.id, title: 'Pre-loved cotton shirt', description: 'A clean and carefully worn cotton shirt.', category: 'tops', size: 'M', condition: 'excellent', pricePaise: 125000 });
-    const sellerRead = await request(app).get(`/api/v1/seller/products/${product.id}`).set('Cookie', sellerCookie);
+    const staleSessionRead = await request(app).get(`/api/v1/seller/products/${product.id}`).set('Cookie', sellerCookie);
+    expect(staleSessionRead.status).toBe(401);
+    const renewed = await apiPost('/api/v1/auth/login').send({ email: 'approved@example.com', password: 'secure-password-123' });
+    const sellerRead = await request(app).get(`/api/v1/seller/products/${product.id}`).set('Cookie', renewed.headers['set-cookie'] as string);
     expect(sellerRead.status).toBe(200);
   });
 
@@ -215,7 +256,8 @@ async function loginAs(email: string) {
 
 async function register(email: string) {
   const response = await apiPost('/api/v1/auth/register').send({ name: 'Test Applicant', email, password: 'secure-password-123' });
-  return { user: response.body.user as { id: string }, cookie: response.headers['set-cookie'] as string };
+  const cookieHeader = response.headers['set-cookie'];
+  return { user: response.body.user as { id: string }, cookie: Array.isArray(cookieHeader) ? cookieHeader[0]! : cookieHeader as string };
 }
 
 async function createAdmin(email: string) {

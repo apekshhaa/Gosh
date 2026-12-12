@@ -1,8 +1,10 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { ViewState, Product } from '../types';
 import { motion, AnimatePresence } from 'motion/react';
-import { ChevronDown, ChevronUp, ChevronLeft, ChevronRight, Maximize2, X, Scale, ArrowLeft, Heart, ShoppingBag } from 'lucide-react';
+import { BadgeCheck, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, Maximize2, X, Scale, ArrowLeft, Heart, ShoppingBag } from 'lucide-react';
 import { formatINR } from '../utils/currency';
+import ProductImage from './ProductImage';
+import { getProductSellerName, getSellerSlug } from '../utils/sellers';
 
 interface ProductDetailViewProps {
   product: Product;
@@ -10,6 +12,7 @@ interface ProductDetailViewProps {
   setSelectedProduct: (product: Product) => void;
   onBack: () => void;
   onAddToCart: (product: Product) => void;
+  onViewSeller: (slug: string) => void;
   isWishlisted: boolean;
   onToggleWishlist: () => void;
   products: Product[];
@@ -21,12 +24,16 @@ export default function ProductDetailView({
   setSelectedProduct,
   onBack,
   onAddToCart,
+  onViewSeller,
   isWishlisted,
   onToggleWishlist,
   products,
 }: ProductDetailViewProps) {
   const [activeSlide, setActiveSlide] = useState(0);
   const [isImageFullscreen, setIsImageFullscreen] = useState(false);
+  const imageZoomRef = useRef<HTMLButtonElement>(null);
+  const imageCloseRef = useRef<HTMLButtonElement>(null);
+  const wasFullscreenRef = useRef(false);
 
   // Accordion state
   const [openSection, setOpenSection] = useState<'measurements' | 'shipping' | null>(null);
@@ -45,6 +52,7 @@ export default function ProductDetailView({
       : (product.images || []).slice(1).map((src, index) => ({ label: `View ${index + 2}`, src })))
   ];
   const currentSlide = gallerySlides[activeSlide] || gallerySlides[0];
+  const sellerSlug = getSellerSlug(product);
 
   useEffect(() => {
     if (!isImageFullscreen) return;
@@ -53,6 +61,16 @@ export default function ProductDetailView({
     };
     window.addEventListener('keydown', closeOnEscape);
     return () => window.removeEventListener('keydown', closeOnEscape);
+  }, [isImageFullscreen]);
+
+  useEffect(() => {
+    if (isImageFullscreen) {
+      wasFullscreenRef.current = true;
+      requestAnimationFrame(() => imageCloseRef.current?.focus());
+    } else if (wasFullscreenRef.current) {
+      wasFullscreenRef.current = false;
+      imageZoomRef.current?.focus();
+    }
   }, [isImageFullscreen]);
 
   // Get matching products (same category or general recommendations, excluding active)
@@ -75,7 +93,7 @@ export default function ProductDetailView({
           <span>/</span>
           <button onClick={() => setView('shop')} className="hover:text-luxury-charcoal">The Collection</button>
           <span>/</span>
-          <span className="text-luxury-charcoal font-medium truncate">{product.brand} • {product.title}</span>
+          <span className="text-luxury-charcoal font-medium truncate">{product.title}</span>
         </div>
 
         {/* Master Detail Section */}
@@ -85,8 +103,8 @@ export default function ProductDetailView({
           <div className="lg:col-span-7 space-y-4">
             <div className="relative aspect-3/4 w-full overflow-hidden bg-[#FAFBF9] border border-luxury-border">
               <AnimatePresence mode="wait">
-                <motion.button key={activeSlide} type="button" onClick={() => setIsImageFullscreen(true)} aria-label={`View ${currentSlide.label} full screen`} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.25 }} className="absolute inset-0 flex h-full w-full cursor-zoom-in items-center justify-center bg-[#f6f1e9]">
-                  {currentSlide.src ? <img src={currentSlide.src} alt={`${product.title} — ${currentSlide.label}`} className="h-full w-full object-contain" referrerPolicy="no-referrer" /> : <span className="font-serif text-xl text-luxury-gray">GOSH</span>}
+                <motion.button ref={imageZoomRef} key={activeSlide} type="button" onClick={() => setIsImageFullscreen(true)} aria-label={`View ${currentSlide.label} full screen`} aria-haspopup="dialog" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.25 }} className="absolute inset-0 flex h-full w-full cursor-zoom-in items-center justify-center bg-[#f6f1e9]">
+                  <ProductImage src={currentSlide.src} alt={`${product.title} — ${currentSlide.label}`} loading="eager" className="h-full w-full object-contain" referrerPolicy="no-referrer" />
                   <span className="absolute bottom-4 left-4 inline-flex items-center gap-2 rounded-full bg-white/90 px-3 py-2 text-[10px] uppercase tracking-wider text-luxury-charcoal"><Maximize2 className="h-3.5 w-3.5"/> View full size</span>
                 </motion.button>
               </AnimatePresence>
@@ -99,7 +117,7 @@ export default function ProductDetailView({
 
               {/* Status Tag Overlay */}
               <div className="absolute top-4 left-4 bg-luxury-charcoal text-white font-mono text-[9px] tracking-widest px-2.5 py-1 uppercase font-medium">
-                {product.isSoldOut ? 'Sold Out' : 'Sourced Archive'}
+                {product.isSoldOut ? 'Sold Out' : 'Available'}
               </div>
             </div>
 
@@ -115,7 +133,7 @@ export default function ProductDetailView({
                     }`}
                     aria-label={slide.label}
                   >
-                    <img src={slide.src} alt="" className="h-full w-full object-cover object-top" referrerPolicy="no-referrer"/>
+                    <ProductImage src={slide.src} alt={`${product.title} thumbnail`} className="h-full w-full object-cover object-top" referrerPolicy="no-referrer"/>
                   </button>
                 ))}
               </div>
@@ -126,7 +144,7 @@ export default function ProductDetailView({
           {/* RIGHT Sidebar - Commercial Specs panel */}
           <div className="lg:col-span-5 text-left">
             <p className="font-mono text-xs tracking-[0.25em] text-luxury-gray uppercase font-semibold">
-              {product.brand}
+                {product.brand || 'Pre-loved listing'}
             </p>
             <h1 className="font-serif text-3xl font-light tracking-tight text-luxury-charcoal mt-2 leading-[1.2] md:text-4xl">
               {product.title}
@@ -144,7 +162,7 @@ export default function ProductDetailView({
                 <span className="font-mono text-xl font-semibold text-luxury-charcoal">{product.price > 0 ? formatINR(product.price) : 'Price to be added'}</span>
               )}
             </div>
-            <p className="mt-3 font-mono text-[10px] uppercase tracking-wider text-luxury-gray">Shipping charged separately · Free on orders over ₹900</p>
+            <p className="mt-3 text-xs text-luxury-gray">Order costs and delivery details are shown at checkout.</p>
 
             <div className="mt-5 flex flex-wrap gap-3">
               <button onClick={() => onAddToCart(product)} disabled={product.isSoldOut || product.price <= 0} className="inline-flex min-h-12 flex-1 items-center justify-center gap-2 bg-luxury-charcoal px-5 text-xs font-semibold uppercase tracking-widest text-white disabled:cursor-not-allowed disabled:opacity-50">
@@ -155,6 +173,16 @@ export default function ProductDetailView({
               </button>
             </div>
 
+            <section aria-label="Seller information" className="mt-5 border border-luxury-border bg-[#FBFBFA] p-4">
+              <p className="font-mono text-[9px] uppercase tracking-[0.18em] text-luxury-gray">Sold by</p>
+              <div className="mt-1 flex flex-wrap items-center gap-2">
+                <h2 className="font-serif text-lg">{getProductSellerName(product)}</h2>
+                {product.sellerVerified && <span className="inline-flex items-center gap-1 text-[11px] text-luxury-gray"><BadgeCheck size={15} aria-hidden="true"/>Verified seller</span>}
+              </div>
+              {product.sellerLocation && <p className="mt-1 text-xs text-luxury-gray">Based in {product.sellerLocation}</p>}
+              {sellerSlug && <a href={`/seller/${encodeURIComponent(sellerSlug)}`} onClick={(event) => { event.preventDefault(); onViewSeller(sellerSlug); }} className="mt-3 inline-flex min-h-10 items-center text-xs underline underline-offset-4">View all listings by this seller</a>}
+            </section>
+
             {/* Specs Tags Badges */}
             <div className="flex flex-wrap gap-2 py-6 border-b border-luxury-border">
               <span id="badge-size" className="font-mono text-[10px] tracking-widest text-[#1C1C1C] border border-[#1C1C1C] bg-[#FBFBFA] px-3 py-1.5 uppercase font-medium">
@@ -163,7 +191,7 @@ export default function ProductDetailView({
               <span id="badge-condition" className="font-mono text-[10px] tracking-widest text-[#1C1C1C] border border-[#1C1C1C] bg-[#FBFBFA] px-3 py-1.5 uppercase font-medium">
                 {product.conditionConfirmed === false ? 'Condition details pending confirmation' : `Condition: ${product.conditionNote || product.condition}`}
               </span>
-              {product.material !== 'Add fabric details' && <span id="badge-material" className="font-mono text-[10px] tracking-widest text-[#1C1C1C] border border-[#1C1C1C] bg-[#FBFBFA] px-3 py-1.5 uppercase font-medium">Material: {product.material}</span>}
+              {product.material && product.material !== 'Add fabric details' && product.material !== 'Details provided by seller' && <span id="badge-material" className="font-mono text-[10px] tracking-widest text-[#1C1C1C] border border-[#1C1C1C] bg-[#FBFBFA] px-3 py-1.5 uppercase font-medium">Material: {product.material}</span>}
             </div>
 
             {/* Main description description block */}
@@ -271,7 +299,7 @@ export default function ProductDetailView({
                 className="group relative flex flex-col cursor-pointer"
               >
                 <div className="relative aspect-3/4 w-full overflow-hidden bg-gray-100 border border-luxury-border">
-                  <img
+                  <ProductImage
                     src={match.image}
                     alt={match.title}
                     className="h-full w-full object-cover object-top transition-transform duration-500 group-hover:scale-101"
@@ -301,9 +329,9 @@ export default function ProductDetailView({
       </div>
       <AnimatePresence>
         {isImageFullscreen && (
-          <motion.div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/95 p-3 sm:p-8" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={() => setIsImageFullscreen(false)}>
-            <button type="button" onClick={() => setIsImageFullscreen(false)} aria-label="Close full-screen image" className="absolute right-4 top-4 z-10 rounded-full bg-white/95 p-3 text-black shadow-lg sm:right-6 sm:top-6"><X className="h-5 w-5"/></button>
-            <img src={currentSlide.src} alt={`${product.title} — ${currentSlide.label}, full-screen view`} onClick={(event) => event.stopPropagation()} className="max-h-full max-w-full object-contain" />
+          <motion.div role="dialog" aria-modal="true" aria-label={`Full-screen photo of ${product.title}`} onKeyDown={(event) => { if (event.key === 'Tab') { event.preventDefault(); imageCloseRef.current?.focus(); } }} className="fixed inset-0 z-[100] flex items-center justify-center bg-black/95 p-3 sm:p-8" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={() => setIsImageFullscreen(false)}>
+            <button ref={imageCloseRef} type="button" onClick={() => setIsImageFullscreen(false)} aria-label="Close full-screen image" className="absolute right-4 top-4 z-10 rounded-full bg-white/95 p-3 text-black shadow-lg sm:right-6 sm:top-6"><X className="h-5 w-5"/></button>
+            <div onClick={(event) => event.stopPropagation()}><ProductImage src={currentSlide.src} alt={`${product.title} — ${currentSlide.label}, full-screen view`} loading="eager" className="max-h-full max-w-full object-contain" /></div>
           </motion.div>
         )}
       </AnimatePresence>

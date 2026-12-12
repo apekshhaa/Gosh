@@ -2,6 +2,10 @@ export interface Product {
   id: string;
   title: string;
   brand: string;
+  sellerId?: string;
+  sellerDisplayName?: string;
+  sellerVerified?: boolean;
+  sellerLocation?: string;
   price: number;
   originalPrice?: number;
   discount?: string;
@@ -29,6 +33,13 @@ export interface CartItem {
   selectedSize: string;
 }
 
+export interface AuthUser {
+  id: string;
+  name: string;
+  email: string;
+  role: 'buyer' | 'seller' | 'admin';
+}
+
 export interface Filters {
   category: string;
   subcategory: string;
@@ -37,4 +48,4 @@ export interface Filters {
   searchQuery: string;
 }
 
-export type ViewState = 'home' | 'shop' | 'womens' | 'steals' | 'new' | 'wishlist' | 'cart' | 'detail' | 'checkout' | 'account' | 'login' | 'register' | 'about' | 'seller' | 'admin' | 'orders' | 'tracking' | 'faq' | 'contact' | 'shipping' | 'returns' | 'privacy';
+export type ViewState = 'home' | 'shop' | 'womens' | 'steals' | 'new' | 'wishlist' | 'cart' | 'detail' | 'checkout' | 'account' | 'login' | 'register' | 'about' | 'seller' | 'seller-storefront' | 'admin' | 'orders' | 'tracking' | 'faq' | 'contact' | 'shipping' | 'returns' | 'privacy';

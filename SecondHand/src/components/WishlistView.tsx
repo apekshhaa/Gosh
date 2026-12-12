@@ -3,6 +3,7 @@ import { ViewState, Product } from '../types';
 import { motion, AnimatePresence } from 'motion/react';
 import { Trash2, ShoppingBag, Heart, ArrowRight } from 'lucide-react';
 import { formatINR } from '../utils/currency';
+import ProductImage from './ProductImage';
 
 interface WishlistViewProps {
   wishlist: Product[];
@@ -60,13 +61,12 @@ export default function WishlistView({
                 >
                   {/* Image canvas */}
                   <div className="relative aspect-3/4 overflow-hidden bg-gray-100 border-b border-luxury-border">
-                    <img
+                    <ProductImage
                       src={product.image}
                       alt={product.title}
                       loading="lazy"
                       onClick={() => handleProductClick(product)}
                       className="h-full w-full object-cover object-top transition-transform duration-500 group-hover:scale-102 cursor-pointer"
-                      referrerPolicy="no-referrer"
                     />
                     {product.isSoldOut && <span className="absolute inset-x-0 bottom-0 bg-black/75 py-3 text-center font-mono text-xs font-semibold tracking-[0.2em] text-white">SOLD OUT</span>}
 

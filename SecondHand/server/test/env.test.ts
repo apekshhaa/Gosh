@@ -1,0 +1,38 @@
+import { describe, expect, it } from 'vitest';
+import { envSchema } from '../src/config/env.js';
+
+const productionEnv = {
+  NODE_ENV: 'production',
+  MONGODB_URI: 'mongodb://localhost:27017/gosh_marketplace',
+  JWT_SECRET: 'a-production-secret-that-is-at-least-32-characters',
+  CLIENT_ORIGIN: 'https://shop.example.com',
+  COOKIE_SECURE: 'true',
+  IMAGE_STORAGE_PROVIDER: 'supabase',
+  SUPABASE_URL: 'https://gosh-project.supabase.co',
+  SUPABASE_SERVICE_ROLE_KEY: 'server-only-test-key',
+};
+
+describe('production environment validation', () => {
+  it('requires HTTPS origins and explicitly secure cookies', () => {
+    expect(envSchema.safeParse(productionEnv).success).toBe(true);
+    const insecure = envSchema.safeParse({ ...productionEnv, CLIENT_ORIGIN: 'http://shop.example.com', COOKIE_SECURE: 'false' });
+    expect(insecure.success).toBe(false);
+    if (!insecure.success) {
+      expect(insecure.error.issues.map((issue) => issue.path.join('.'))).toEqual(expect.arrayContaining(['CLIENT_ORIGIN', 'COOKIE_SECURE']));
+    }
+  });
+
+  it('keeps local HTTP origins available outside production', () => {
+    expect(envSchema.safeParse({ ...productionEnv, NODE_ENV: 'development', CLIENT_ORIGIN: 'http://localhost:3000', COOKIE_SECURE: 'false' }).success).toBe(true);
+  });
+
+  it('requires an explicitly configured remote image store in production', () => {
+    expect(envSchema.safeParse({ ...productionEnv, IMAGE_STORAGE_PROVIDER: 'local' }).success).toBe(false);
+    expect(envSchema.safeParse({ ...productionEnv, SUPABASE_SERVICE_ROLE_KEY: undefined }).success).toBe(false);
+  });
+
+  it('requires a project-origin HTTPS URL for production image storage', () => {
+    expect(envSchema.safeParse({ ...productionEnv, SUPABASE_URL: 'http://gosh-project.supabase.co' }).success).toBe(false);
+    expect(envSchema.safeParse({ ...productionEnv, SUPABASE_URL: 'https://gosh-project.supabase.co/storage' }).success).toBe(false);
+  });
+});

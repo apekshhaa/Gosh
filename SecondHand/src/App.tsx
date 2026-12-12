@@ -1,25 +1,30 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ViewState, Product, CartItem } from './types';
+import { ViewState, Product, CartItem, AuthUser } from './types';
 import Header from './components/Header';
 import Footer from './components/Footer';
-import HomeView from './components/HomeView';
-import ShopView from './components/ShopView';
-import ProductDetailView from './components/ProductDetailView';
-import WomensView from './components/WomensView';
-import WishlistView from './components/WishlistView';
-import CartView from './components/CartView';
-import AboutView from './components/AboutView';
-import SellerStudioView from './components/SellerStudioView';
-import OrdersView from './components/OrdersView';
-import CheckoutView from './components/CheckoutView';
-import AdminDashboard from './components/AdminDashboard';
-import { products } from './data';
+const HomeView = React.lazy(() => import('./components/HomeView'));
+const ShopView = React.lazy(() => import('./components/ShopView'));
+const ProductDetailView = React.lazy(() => import('./components/ProductDetailView'));
+const WishlistView = React.lazy(() => import('./components/WishlistView'));
+const CartView = React.lazy(() => import('./components/CartView'));
+const AboutView = React.lazy(() => import('./components/AboutView'));
+const SellerStudioView = React.lazy(() => import('./components/SellerStudioView'));
+const SellerStorefrontView = React.lazy(() => import('./components/SellerStorefrontView'));
+const OrdersView = React.lazy(() => import('./components/OrdersView'));
+const CheckoutView = React.lazy(() => import('./components/CheckoutView'));
+const AdminDashboard = React.lazy(() => import('./components/AdminDashboard'));
+const LoginView = React.lazy(() => import('./components/LoginView'));
+const RegisterView = React.lazy(() => import('./components/RegisterView'));
+const BuyerAccountView = React.lazy(() => import('./components/BuyerAccountView'));
 import { getPublicProduct, getPublicProducts } from './api/products';
+import { ApiError, apiRequest } from './api/client';
 import { motion, AnimatePresence } from 'motion/react';
 
-type Route = { view: ViewState; product?: Product; productId?: string; query?: string; category?: string; invalid?: boolean };
+type Route = { view: ViewState; product?: Product; productId?: string; sellerSlug?: string; query?: string; category?: string; invalid?: boolean };
 const PRODUCT_PATH = /^\/products\/([^/]+)\/?$/;
+const SELLER_STOREFRONT_PATH = /^\/seller\/([^/]+)\/?$/;
 const ORDER_PATH = /^\/orders\/([^/]+)\/?$/;
+const API_PRODUCT_ID = /^[a-f\d]{24}$/i;
 
 function routeFromLocation(): Route {
   const path = window.location.pathname.replace(/\/+$/, '') || '/';
@@ -27,20 +32,25 @@ function routeFromLocation(): Route {
   const category = new URLSearchParams(window.location.search).get('category') || 'All';
   if (path === '/') return { view: 'home' };
   if (path === '/shop') return { view: 'shop', query, category };
-  if (path === '/women') return { view: 'womens' };
+  if (path === '/women') return { view: 'shop' };
   if (path === '/wishlist') return { view: 'wishlist' };
   if (path === '/cart') return { view: 'cart' };
   if (path === '/checkout') return { view: 'checkout' };
   if (path === '/about') return { view: 'about' };
   if (path === '/seller') return { view: 'seller' };
+  const sellerMatch = path.match(SELLER_STOREFRONT_PATH);
+  if (sellerMatch) return { view: 'seller-storefront', sellerSlug: sellerMatch[1] };
   if (path === '/admin') return { view: 'admin' };
+  if (path === '/login') return { view: 'login' };
+  if (path === '/register') return { view: 'register' };
+  if (path === '/account') return { view: 'account' };
   if (path === '/orders') return { view: 'orders' };
   const orderMatch = path.match(ORDER_PATH);
   if (orderMatch) return { view: 'orders', productId: decodeURIComponent(orderMatch[1]) };
   const match = path.match(PRODUCT_PATH);
   if (match) {
-    const product = products.find((item) => item.id === decodeURIComponent(match[1]));
-    return product ? { view: 'detail', product } : /^[a-f\d]{24}$/i.test(decodeURIComponent(match[1])) ? { view: 'detail', productId: decodeURIComponent(match[1]) } : { view: 'detail', invalid: true };
+    const id = decodeURIComponent(match[1]);
+    return /^[a-f\d]{24}$/i.test(id) ? { view: 'detail', productId: id } : { view: 'detail', invalid: true };
   }
   return { view: 'home', invalid: true };
 }
@@ -63,7 +73,7 @@ function routePath(view: ViewState, product: Product | null, query: string, cate
     return params.size ? `/shop?${params.toString()}` : '/shop';
   }
   const paths: Partial<Record<ViewState, string>> = {
-    home: '/', womens: '/women', wishlist: '/wishlist', cart: '/cart', checkout: '/checkout', about: '/about', seller: '/seller', orders: '/orders', admin: '/admin'
+    home: '/', womens: '/women', wishlist: '/wishlist', cart: '/cart', checkout: '/checkout', about: '/about', seller: '/seller', orders: '/orders', admin: '/admin', login: '/login', register: '/register', account: '/account'
   };
   return paths[view] || '/';
 }
@@ -73,17 +83,17 @@ export default function App() {
   const [currentView, setCurrentView] = useState<ViewState>(initialRoute.view);
   const [selectedProduct, setSelectedProductState] = useState<Product | null>(initialRoute.product || null);
   const [detailProductId, setDetailProductId] = useState(initialRoute.productId || initialRoute.product?.id || '');
+  const [sellerSlug, setSellerSlug] = useState(initialRoute.sellerSlug || '');
   const [orderId, setOrderId] = useState(initialRoute.view === 'orders' ? initialRoute.productId : undefined);
   const [detailLoading, setDetailLoading] = useState(Boolean(initialRoute.productId));
   const [detailError, setDetailError] = useState('');
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
   const [apiProducts, setApiProducts] = useState<Product[]>([]);
   const [apiState, setApiState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [retryProducts, setRetryProducts] = useState(0);
   const [storageHydrated, setStorageHydrated] = useState(false);
-  const catalogProducts = useMemo(() => {
-    const ids = new Set(apiProducts.map((product) => product.id));
-    return [...apiProducts, ...products.filter((product) => !ids.has(product.id))];
-  }, [apiProducts]);
+  const catalogProducts = apiState === 'ready' ? apiProducts : [];
   const selectedProductRef = useRef<Product | null>(initialRoute.product || null);
   const [searchQuery, setSearchQuery] = useState(initialRoute.query || '');
   const queryRef = useRef(initialRoute.query || '');
@@ -101,24 +111,31 @@ export default function App() {
     return saved === 'light' || saved === 'dark';
   });
   const [wishlist, setWishlist] = useState<Product[]>(() => {
-    const ids = safeRead<string[]>('gosh-wishlist', []);
-    return products.filter((product) => ids.includes(product.id));
+    safeRead<string[]>('gosh-wishlist', []);
+    return [];
   });
   const [cart, setCart] = useState<CartItem[]>(() => {
-    const entries = safeRead<Array<{ productId: string; selectedSize?: CartItem['selectedSize'] }>>('gosh-cart', []);
-    return entries.flatMap((entry) => {
-      const product = products.find((item) => item.id === entry.productId);
-      if (!product || product.isSoldOut || product.price <= 0) return [];
-      return [{ product, quantity: 1, selectedSize: entry.selectedSize || product.size }];
-    });
+    safeRead<Array<{ productId: string; selectedSize?: CartItem['selectedSize'] }>>('gosh-cart', []);
+    return [];
   });
   const cartRef = useRef(cart);
   const wishlistRef = useRef(wishlist);
+  const visibleProductIds = useMemo(() => new Set(catalogProducts.map((product) => product.id)), [catalogProducts]);
+  const visibleCart = useMemo(() => cart.filter((item) => visibleProductIds.has(item.product.id)), [cart, visibleProductIds]);
+  const visibleWishlist = useMemo(() => wishlist.filter((product) => visibleProductIds.has(product.id)), [wishlist, visibleProductIds]);
 
   const setSelectedProduct = useCallback((product: Product) => {
     selectedProductRef.current = product;
     setDetailProductId(product.id);
-    setSelectedProductState(product);
+    setDetailError('');
+    setInvalidRoute(false);
+    if (API_PRODUCT_ID.test(product.id)) {
+      setDetailLoading(true);
+      setSelectedProductState(null);
+    } else {
+      setDetailLoading(false);
+      setSelectedProductState(product);
+    }
   }, []);
 
   const setView = useCallback((view: ViewState) => {
@@ -137,11 +154,20 @@ export default function App() {
   }, [currentView, selectedProduct]);
 
   const openOrder = useCallback((id: string) => { setOrderId(id || undefined); const path = id ? `/orders/${encodeURIComponent(id)}` : '/orders'; if (window.location.pathname !== path) window.history.pushState({ gosh: true }, '', path); setCurrentView('orders'); window.scrollTo({ top: 0, behavior: 'smooth' }); }, []);
+  const openSellerStorefront = useCallback((slug: string) => {
+    const path = `/seller/${encodeURIComponent(slug)}`;
+    if (window.location.pathname !== path) window.history.pushState({ gosh: true }, '', path);
+    setSellerSlug(slug);
+    setCurrentView('seller-storefront');
+    setInvalidRoute(false);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
 
   useEffect(() => {
     const syncRoute = () => {
       const route = routeFromLocation();
       setCurrentView(route.view);
+      setSellerSlug(route.sellerSlug || '');
       setOrderId(route.view === 'orders' ? route.productId : undefined);
       setInvalidRoute(Boolean(route.invalid));
       queryRef.current = route.query || '';
@@ -149,7 +175,7 @@ export default function App() {
       shopCategoryRef.current = route.category || 'All';
       setShopCategory(route.category || 'All');
       if (route.product) setSelectedProduct(route.product);
-      else if (route.productId) { setDetailProductId(route.productId); setSelectedProductState(null); }
+      else if (route.productId) { setDetailProductId(route.productId); setSelectedProductState(null); selectedProductRef.current = null; setDetailLoading(true); setDetailError(''); }
       if (route.view === 'shop') {
         let savedScroll = 0;
         try { savedScroll = Number(window.sessionStorage.getItem('gosh-shop-scroll') || 0); } catch { /* Session storage may be unavailable. */ }
@@ -167,9 +193,19 @@ export default function App() {
       if (cancelled) return;
       setApiProducts(items);
       setApiState('ready');
-    }).catch(() => { if (!cancelled) setApiState('error'); }).finally(() => { if (!cancelled) setStorageHydrated(true); });
+      setStorageHydrated(true);
+    }).catch(() => { if (!cancelled) setApiState('error'); });
     return () => { cancelled = true; };
   }, [retryProducts]);
+
+  useEffect(() => {
+    let cancelled = false;
+    apiRequest<{ user: AuthUser }>('/auth/me')
+      .then(({ user }) => { if (!cancelled) setAuthUser(user); })
+      .catch((error: unknown) => { if (!cancelled && !(error instanceof ApiError && error.status === 401)) setNotice('Your account session could not be checked.'); })
+      .finally(() => { if (!cancelled) setAuthLoading(false); });
+    return () => { cancelled = true; };
+  }, []);
 
   useEffect(() => {
     const id = currentView === 'detail' ? detailProductId : '';
@@ -186,8 +222,10 @@ export default function App() {
     }).catch((error: unknown) => {
       if (cancelled) return;
       setDetailLoading(false);
-      setDetailError(error instanceof Error ? error.message : 'Product details are unavailable.');
-      if (!selectedProductRef.current) setInvalidRoute(true);
+      setDetailError('This listing could not be verified and is hidden until its current availability can be confirmed.');
+      setSelectedProductState(null);
+      selectedProductRef.current = null;
+      setInvalidRoute(true);
     });
     return () => { cancelled = true; };
   }, [currentView, detailProductId]);
@@ -227,7 +265,7 @@ export default function App() {
     return () => preference.removeEventListener('change', applySystemTheme);
   }, [hasManualTheme]);
   useEffect(() => {
-    const name = currentView === 'detail' && selectedProduct ? selectedProduct.title : currentView === 'home' ? 'Pre-loved clothing' : currentView;
+    const name = currentView === 'detail' && selectedProduct ? selectedProduct.title : currentView === 'home' ? 'Pre-loved clothing' : currentView === 'seller-storefront' ? 'Seller storefront' : currentView;
     document.title = `${name.charAt(0).toUpperCase()}${name.slice(1)} | GOSH`;
     const description = currentView === 'detail' && selectedProduct
       ? `${selectedProduct.title} by ${selectedProduct.brand}. ${selectedProduct.description} Price ${selectedProduct.price ? `₹${selectedProduct.price}` : 'to be added'}.`
@@ -280,43 +318,68 @@ export default function App() {
   };
   const clearCart = () => { cartRef.current = []; setCart([]); };
   const toggleTheme = () => { setHasManualTheme(true); setTheme((value) => value === 'light' ? 'dark' : 'light'); };
+  const updateShopCategory = (category: string) => {
+    shopCategoryRef.current = category;
+    setShopCategory(category);
+    window.history.replaceState(window.history.state, '', routePath('shop', selectedProductRef.current, queryRef.current, category));
+  };
+  const clearShopSearch = () => {
+    queryRef.current = '';
+    setSearchQuery('');
+    window.history.replaceState(window.history.state, '', routePath('shop', selectedProductRef.current, '', shopCategoryRef.current));
+  };
+  const signOut = async () => {
+    try {
+      await apiRequest('/auth/logout', { method: 'POST', body: '{}' });
+      setAuthUser(null);
+      setNotice('You are signed out.');
+      setView('home');
+    } catch {
+      setNotice('Sign out could not be completed. Please try again.');
+    }
+  };
 
   return (
     <div className="flex min-h-screen flex-col bg-luxury-sand text-luxury-charcoal selection:bg-luxury-charcoal selection:text-white">
       <a href="#main-content" className="sr-only fixed left-3 top-3 z-[100] bg-luxury-sand px-4 py-3 text-sm focus:not-sr-only">Skip to content</a>
       <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 bg-[#57443b] px-4 py-2 text-center font-mono text-[10px] uppercase tracking-[0.12em] text-white">
-        <span>Shipping charged separately · Free shipping on orders over ₹900</span><span aria-hidden="true">·</span>
+        <span>Pre-loved finds, listed by the GOSH community</span><span aria-hidden="true">·</span>
         <button onClick={() => setView('seller')} className="min-h-6 font-semibold underline underline-offset-2">Sell with GOSH</button><span aria-hidden="true">·</span>
         <a href="https://wa.me/917338546697" target="_blank" rel="noreferrer" className="min-h-6 underline underline-offset-2">WhatsApp 7338546697</a>
       </div>
-      <Header currentView={currentView} setView={setView} onSearch={(query) => { onSearch(query); setView('shop'); }} searchQuery={searchQuery} cartCount={cart.length} wishlistCount={wishlist.length} theme={theme} onToggleTheme={toggleTheme} />
+      <Header currentView={currentView} setView={setView} onSearch={(query) => { onSearch(query); setView('shop'); }} searchQuery={searchQuery} cartCount={visibleCart.length} wishlistCount={visibleWishlist.length} theme={theme} onToggleTheme={toggleTheme} isAuthenticated={Boolean(authUser)} isAdmin={authUser?.role === 'admin'} />
       {notice && <div role="status" aria-live="polite" className="fixed right-4 top-28 z-[70] max-w-sm border border-luxury-border bg-luxury-sand px-4 py-3 text-sm shadow-lg">{notice}</div>}
       <main className="flex-grow" id="main-content" tabIndex={-1}>
         {invalidRoute ? (
           <section className="mx-auto flex min-h-[55vh] max-w-2xl flex-col items-center justify-center px-6 text-center">
             <p className="font-mono text-xs uppercase tracking-[0.2em] text-luxury-gray">404 · Page not found</p>
             <h1 className="mt-3 font-serif text-3xl">We couldn’t find that page.</h1>
-            <p className="mt-3 text-sm text-luxury-gray">The link may be outdated or the item may no longer be listed.</p>
+            <p className="mt-3 text-sm text-luxury-gray">{currentView === 'detail' && detailError ? detailError : 'The link may be outdated or the item may no longer be listed.'}</p>
             <div className="mt-7 flex flex-wrap justify-center gap-3"><button onClick={() => setView('home')} className="min-h-11 bg-luxury-charcoal px-5 text-sm text-white">Go home</button><button onClick={() => setView('shop')} className="min-h-11 border border-luxury-charcoal px-5 text-sm">Browse the collection</button></div>
           </section>
         ) : (
-          <AnimatePresence mode="wait">
-            <motion.div key={currentView} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} transition={{ duration: 0.2 }}>
-              {currentView === 'home' && <HomeView products={catalogProducts} setView={setView} setSelectedProduct={setSelectedProduct} onSelectCategory={(category) => { if (category === 'Women') setView('womens'); else { shopCategoryRef.current = category; setShopCategory(category); setView('shop'); } }} />}
-              {currentView === 'shop' && <ShopView products={catalogProducts} dataState={apiState} onRetry={() => setRetryProducts((value) => value + 1)} setView={setView} setSelectedProduct={setSelectedProduct} initialSearchQuery={searchQuery} initialCategory={shopCategory} clearSearchQuery={() => { onSearch(''); window.history.replaceState(window.history.state, '', routePath('shop', selectedProductRef.current, '', shopCategoryRef.current)); }} wishlist={wishlist} onToggleWishlist={toggleWishlist} />}
-              {currentView === 'womens' && <WomensView products={catalogProducts} setView={setView} setSelectedProduct={setSelectedProduct} onToggleWishlist={toggleWishlist} wishlist={wishlist} />}
-              {currentView === 'detail' && selectedProduct && <ProductDetailView products={catalogProducts} product={selectedProduct} setView={setView} setSelectedProduct={setSelectedProduct} onBack={() => window.history.state?.gosh ? window.history.back() : setView('shop')} onAddToCart={addToCart} isWishlisted={wishlist.some((item) => item.id === selectedProduct.id)} onToggleWishlist={() => toggleWishlist(selectedProduct)} />}
+          <React.Suspense fallback={<section className="mx-auto flex min-h-[55vh] max-w-7xl items-center justify-center px-6 text-sm text-luxury-gray" role="status">Loading page…</section>}>
+            <AnimatePresence mode="wait">
+              <motion.div key={currentView} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} transition={{ duration: 0.2 }}>
+              {currentView === 'home' && <HomeView products={catalogProducts} dataState={apiState} onRetry={() => setRetryProducts((value) => value + 1)} setView={setView} setSelectedProduct={setSelectedProduct} onSelectCategory={(category) => { shopCategoryRef.current = category; setShopCategory(category); setView('shop'); }} />}
+              {currentView === 'shop' && <ShopView products={catalogProducts} dataState={apiState} onRetry={() => setRetryProducts((value) => value + 1)} setView={setView} setSelectedProduct={setSelectedProduct} initialSearchQuery={searchQuery} initialCategory={shopCategory} onCategoryChange={updateShopCategory} clearSearchQuery={clearShopSearch} wishlist={wishlist} onToggleWishlist={toggleWishlist} />}
+              {currentView === 'womens' && <ShopView products={catalogProducts} dataState={apiState} onRetry={() => setRetryProducts((value) => value + 1)} setView={setView} setSelectedProduct={setSelectedProduct} initialSearchQuery="" initialCategory="All" clearSearchQuery={() => onSearch('')} wishlist={wishlist} onToggleWishlist={toggleWishlist} />}
+              {currentView === 'detail' && selectedProduct && <ProductDetailView products={catalogProducts} product={selectedProduct} setView={setView} setSelectedProduct={setSelectedProduct} onViewSeller={openSellerStorefront} onBack={() => window.history.state?.gosh ? window.history.back() : setView('shop')} onAddToCart={addToCart} isWishlisted={wishlist.some((item) => item.id === selectedProduct.id)} onToggleWishlist={() => toggleWishlist(selectedProduct)} />}
               {currentView === 'detail' && !selectedProduct && detailLoading && <p className="mx-auto max-w-7xl px-6 py-24 text-center text-sm text-luxury-gray" role="status">Loading this listing…</p>}
-              {currentView === 'detail' && detailError && selectedProduct && <p className="mx-auto max-w-7xl px-6 py-4 text-sm text-luxury-gray" role="status">Showing saved listing details; the latest listing could not be loaded.</p>}
-              {currentView === 'wishlist' && <WishlistView wishlist={wishlist} setView={setView} setSelectedProduct={setSelectedProduct} onRemoveFromWishlist={(product) => toggleWishlist(product)} onMoveToBag={(product) => { if (product.isSoldOut || product.price <= 0) return; addToCart(product); setView('cart'); }} />}
-              {currentView === 'cart' && <CartView cart={cart} setView={setView} setSelectedProduct={setSelectedProduct} onRemoveItem={(id) => removeFromCart(id)} />}
-              {currentView === 'checkout' && <CheckoutView cart={cart} setView={setView} setSelectedProduct={setSelectedProduct} onRemoveItem={removeFromCart} onOrderCreated={(id) => { clearCart(); openOrder(id); }} />}
+              {currentView === 'wishlist' && <WishlistView wishlist={visibleWishlist} setView={setView} setSelectedProduct={setSelectedProduct} onRemoveFromWishlist={(product) => toggleWishlist(product)} onMoveToBag={(product) => { if (product.isSoldOut || product.price <= 0) return; addToCart(product); setView('cart'); }} />}
+              {currentView === 'cart' && <CartView cart={visibleCart} setView={setView} setSelectedProduct={setSelectedProduct} onRemoveItem={(id) => removeFromCart(id)} />}
+              {currentView === 'checkout' && <CheckoutView cart={visibleCart} setView={setView} setSelectedProduct={setSelectedProduct} onRemoveItem={removeFromCart} onOrderCreated={(id) => { clearCart(); openOrder(id); }} onAuth={setAuthUser} />}
+              {currentView === 'login' && <LoginView setView={setView} onLoginSuccess={setAuthUser} />}
+              {currentView === 'register' && <RegisterView setView={setView} onRegisterSuccess={setAuthUser} />}
+              {currentView === 'account' && <BuyerAccountView user={authUser} loading={authLoading} setView={setView} onLogout={() => { void signOut(); }} />}
               {currentView === 'about' && <AboutView setView={setView} />}
-              {currentView === 'seller' && <SellerStudioView setView={setView} />}
+              {currentView === 'seller' && <SellerStudioView setView={setView} onSessionChange={setAuthUser} />}
+              {currentView === 'seller-storefront' && <SellerStorefrontView slug={sellerSlug} products={catalogProducts} dataState={apiState} onRetry={() => setRetryProducts((value) => value + 1)} setView={setView} setSelectedProduct={setSelectedProduct} wishlist={wishlist} onToggleWishlist={toggleWishlist} />}
               {currentView === 'admin' && <AdminDashboard setView={setView} />}
               {currentView === 'orders' && <OrdersView orderId={orderId} setOrderId={openOrder} setView={setView} />}
-            </motion.div>
-          </AnimatePresence>
+              </motion.div>
+            </AnimatePresence>
+          </React.Suspense>
         )}
       </main>
       <Footer setView={setView} />
