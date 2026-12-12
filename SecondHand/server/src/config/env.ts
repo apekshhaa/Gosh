@@ -1,7 +1,7 @@
 import 'dotenv/config';
 import { z } from 'zod';
 
-const envSchema = z.object({
+export const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().positive().default(4000),
   MONGODB_URI: z.string().min(1, 'MONGODB_URI is required'),
@@ -17,6 +17,38 @@ const envSchema = z.object({
   CASHFREE_WEBHOOK_SECRET: z.string().optional(),
   CASHFREE_NOTIFY_URL: z.string().url().optional(),
   COURIER_WEBHOOK_SECRET: z.string().trim().min(32).optional(),
+  IMAGE_STORAGE_PROVIDER: z.enum(['local', 'supabase']).default('local'),
+  SUPABASE_URL: z.string().url().optional(),
+  SUPABASE_SERVICE_ROLE_KEY: z.string().trim().min(1).optional(),
+  SUPABASE_STORAGE_BUCKET: z.string().trim().regex(/^[a-zA-Z0-9._-]{1,100}$/).default('product-images'),
+}).superRefine((value, context) => {
+  if (value.IMAGE_STORAGE_PROVIDER === 'supabase') {
+    if (!value.SUPABASE_URL) {
+      context.addIssue({ code: 'custom', path: ['SUPABASE_URL'], message: 'SUPABASE_URL is required for Supabase image storage' });
+    } else {
+      const storageUrl = new URL(value.SUPABASE_URL);
+      if (storageUrl.pathname !== '/' || storageUrl.search || storageUrl.hash) {
+        context.addIssue({ code: 'custom', path: ['SUPABASE_URL'], message: 'SUPABASE_URL must be a project origin without a path, query, or fragment' });
+      }
+      if (value.NODE_ENV === 'production' && storageUrl.protocol !== 'https:') {
+        context.addIssue({ code: 'custom', path: ['SUPABASE_URL'], message: 'SUPABASE_URL must use HTTPS in production' });
+      }
+    }
+    if (!value.SUPABASE_SERVICE_ROLE_KEY) {
+      context.addIssue({ code: 'custom', path: ['SUPABASE_SERVICE_ROLE_KEY'], message: 'SUPABASE_SERVICE_ROLE_KEY is required for Supabase image storage' });
+    }
+  }
+  if (value.NODE_ENV === 'production' && value.IMAGE_STORAGE_PROVIDER !== 'supabase') {
+    context.addIssue({ code: 'custom', path: ['IMAGE_STORAGE_PROVIDER'], message: 'Production requires configured Supabase image storage; local uploads are not durable' });
+  }
+  if (value.NODE_ENV === 'production') {
+    if (new URL(value.CLIENT_ORIGIN).protocol !== 'https:') {
+      context.addIssue({ code: 'custom', path: ['CLIENT_ORIGIN'], message: 'CLIENT_ORIGIN must use HTTPS in production' });
+    }
+    if (!value.COOKIE_SECURE) {
+      context.addIssue({ code: 'custom', path: ['COOKIE_SECURE'], message: 'COOKIE_SECURE must be true in production' });
+    }
+  }
 });
 
 const parsed = envSchema.safeParse(process.env);

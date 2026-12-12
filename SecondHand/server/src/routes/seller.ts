@@ -7,10 +7,8 @@ import { SellerProfile } from '../models/SellerProfile.js';
 import { User } from '../models/User.js';
 import { env } from '../config/env.js';
 import { z } from 'zod';
-import { promises as fs } from 'node:fs';
-import path from 'node:path';
-import crypto from 'node:crypto';
 import rateLimit from 'express-rate-limit';
+import { isProductImageOwnedBy, storeProductImage } from '../storage/productImages.js';
 
 export const sellerRouter = Router();
 const productInput = z.object({
@@ -18,7 +16,7 @@ const productInput = z.object({
   category: z.string().trim().min(1).max(80), subcategory: z.string().trim().min(1).max(80), brand: z.string().trim().max(100).optional(),
   size: z.string().trim().min(1).max(30), condition: z.enum(['pristine', 'excellent', 'very_good', 'good']),
   pricePaise: z.number().int().safe().min(1),
-  imageUrls: z.array(z.string().regex(/^\/api\/v1\/uploads\/[a-f\d]{24}\/[a-f0-9-]{36}\.(?:jpg|png|webp)$/i)).max(10).default([]),
+  imageUrls: z.array(z.string().trim().min(1).max(2048)).max(10).default([]),
   inventory: z.number().int().safe().min(1).default(1),
 }).strict();
 const productPatch = productInput.partial().strict();
@@ -99,20 +97,15 @@ sellerRouter.get('/products', ...approvedSeller, asyncHandler(async (req, res) =
 }));
 
 sellerRouter.post('/products/images', ...approvedSeller, listingLimiter, asyncHandler(async (req, res) => {
-  if (env.NODE_ENV === 'production') { res.status(503).json({ error: 'Local image storage is development-only; configure an image storage provider' }); return; }
   const { image } = imageInput.parse(req.body);
   const match = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/]+={0,2})$/.exec(image);
   if (!match) { res.status(400).json({ error: 'Image must be a JPEG, PNG, or WebP data URL' }); return; }
   const bytes = Buffer.from(match[2]!, 'base64');
   if (bytes.length < 16 || bytes.length > 5 * 1024 * 1024) { res.status(400).json({ error: 'Image must be between 16 bytes and 5 MB' }); return; }
   const type = detectImageType(bytes);
-  if (type !== match[1]) { res.status(400).json({ error: 'Image content does not match its declared type' }); return; }
-  const extension = type === 'image/jpeg' ? 'jpg' : type === 'image/png' ? 'png' : 'webp';
-  const filename = `${crypto.randomUUID()}.${extension}`;
-  const directory = path.resolve(process.cwd(), 'uploads', req.authUser!.id);
-  await fs.mkdir(directory, { recursive: true });
-  await fs.writeFile(path.join(directory, filename), bytes, { flag: 'wx' });
-  res.status(201).json({ imageUrl: `/api/v1/uploads/${req.authUser!.id}/${filename}` });
+  if (!type || type !== match[1]) { res.status(400).json({ error: 'Image content does not match its declared type' }); return; }
+  const imageUrl = await storeProductImage(req.authUser!.id, bytes, type);
+  res.status(201).json({ imageUrl });
 }));
 
 sellerRouter.post('/products', ...approvedSeller, listingLimiter, asyncHandler(async (req, res) => {
@@ -158,15 +151,14 @@ sellerRouter.get('/products/:id', ...approvedSeller, requireProductOwner, asyncH
   res.json({ product });
 }));
 
-function detectImageType(bytes: Buffer): string | undefined {
+function detectImageType(bytes: Buffer): 'image/jpeg' | 'image/png' | 'image/webp' | undefined {
   if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
   if (bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return 'image/png';
   if (bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP') return 'image/webp';
   return undefined;
 }
 
-function validateOwnedImages(imageUrls: string[], userId: string): { status: 400 | 503; message: string } | null {
-  if (env.NODE_ENV === 'production' && imageUrls.length) return { status: 503, message: 'Local image storage is unavailable in production until a provider is configured' };
-  if (imageUrls.some((url) => !url.startsWith(`/api/v1/uploads/${userId}/`))) return { status: 400, message: 'Product images must be uploaded by the current seller' };
+function validateOwnedImages(imageUrls: string[], userId: string): { status: 400; message: string } | null {
+  if (imageUrls.some((url) => !isProductImageOwnedBy(url, userId))) return { status: 400, message: 'Product images must be uploaded by the current seller' };
   return null;
 }

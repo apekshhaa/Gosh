@@ -3,6 +3,7 @@ import mongoose from 'mongoose';
 import { z } from 'zod';
 import { Product } from '../models/Product.js';
 import { SellerProfile } from '../models/SellerProfile.js';
+import { User } from '../models/User.js';
 import { asyncHandler } from '../middleware/asyncHandler.js';
 
 export const productsRouter = Router();
@@ -18,12 +19,16 @@ const listSchema = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(24),
 });
 
-export function publicProduct(product: any, sellerName?: string) {
+type PublicSellerProfile = { displayName: string; status: string; address?: { city?: string; state?: string } | null };
+
+export function publicProduct(product: any, seller?: PublicSellerProfile) {
   return {
     id: String(product._id), title: product.title, description: product.description,
-    category: product.category, subcategory: product.subcategory || product.category, brand: product.brand || sellerName || 'GOSH Seller', size: product.size,
+    category: product.category, subcategory: product.subcategory || product.category, brand: product.brand || undefined, size: product.size,
     condition: product.condition, pricePaise: product.pricePaise, imageUrls: product.imageUrls || [],
-    inventory: product.inventory, seller: String(product.seller), sellerDisplayName: sellerName,
+    inventory: product.inventory, seller: String(product.seller), sellerDisplayName: seller?.displayName,
+    sellerVerified: seller?.status === 'approved',
+    sellerLocation: seller ? [seller.address?.city, seller.address?.state].filter(Boolean).join(', ') || undefined : undefined,
     createdAt: product.createdAt,
   };
 }
@@ -48,22 +53,37 @@ productsRouter.get('/', asyncHandler(async (req, res) => {
     alternatives.push({ $or: [{ title: new RegExp(safeQuery, 'i') }, { description: new RegExp(safeQuery, 'i') }, { brand: new RegExp(safeQuery, 'i') }, { category: new RegExp(safeQuery, 'i') }, { subcategory: new RegExp(safeQuery, 'i') }] });
   }
   if (alternatives.length) filter.$and = alternatives;
+  const visibleProfiles = await findVisibleSellerProfiles();
+  filter.seller = { $in: visibleProfiles.map((profile) => profile.user) };
   const [items, total] = await Promise.all([
     Product.find(filter).sort({ createdAt: -1, _id: -1 }).skip((query.page - 1) * query.limit).limit(query.limit).lean(),
     Product.countDocuments(filter),
   ]);
-  const profileIds = [...new Set(items.map((item) => String(item.seller)))];
-  const profiles = await SellerProfile.find({ user: { $in: profileIds }, status: 'approved' }).select('user displayName').lean();
-  const names = new Map(profiles.map((profile) => [String(profile.user), profile.displayName]));
-  res.json({ products: items.map((item) => publicProduct(item, names.get(String(item.seller)))), page: query.page, limit: query.limit, total, pages: Math.ceil(total / query.limit) });
+  const profiles = new Map(visibleProfiles.map((profile) => [String(profile.user), profile]));
+  res.json({ products: items.map((item) => publicProduct(item, profiles.get(String(item.seller)))), page: query.page, limit: query.limit, total, pages: Math.ceil(total / query.limit) });
 }));
 
 productsRouter.get('/:id', asyncHandler(async (req, res) => {
   if (!mongoose.isValidObjectId(req.params.id)) { res.status(404).json({ error: 'Product not found' }); return; }
   const product = await Product.findOne({ _id: req.params.id, status: 'approved', inventory: { $gt: 0 } }).lean();
   if (!product) { res.status(404).json({ error: 'Product not found' }); return; }
-  const profile = await SellerProfile.findOne({ user: product.seller, status: 'approved' }).select('displayName').lean();
-  res.json({ product: publicProduct(product, profile?.displayName) });
+  const [profile] = await findVisibleSellerProfiles([product.seller]);
+  if (!profile) { res.status(404).json({ error: 'Product not found' }); return; }
+  res.json({ product: publicProduct(product, profile) });
 }));
+
+async function findVisibleSellerProfiles(userIds?: mongoose.Types.ObjectId[]) {
+  const profiles = await SellerProfile.find({
+    status: 'approved',
+    ...(userIds ? { user: { $in: userIds } } : {}),
+  }).select('user displayName address.city address.state status').lean();
+  const activeSellers = await User.find({
+    _id: { $in: profiles.map((profile) => profile.user) },
+    role: 'seller',
+    status: 'active',
+  }).select('_id').lean();
+  const activeSellerIds = new Set(activeSellers.map((seller) => String(seller._id)));
+  return profiles.filter((profile) => activeSellerIds.has(String(profile.user)));
+}
 
 function escapeRegex(value: string) { return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }

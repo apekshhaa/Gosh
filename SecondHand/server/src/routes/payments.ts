@@ -103,7 +103,7 @@ paymentsRouter.post('/webhooks/cashfree', asyncHandler(async (req, res) => {
   let verifiedPayment;
   try { verifiedPayment = await new CashfreeSandboxProvider().fetchPayment(providerOrder.order_id, payment.cf_payment_id); }
   catch (error) {
-    console.error(JSON.stringify({ event: 'cashfree_payment_verification_unavailable', attemptId: attempt.id, error: error instanceof Error ? error.message : 'unknown' }));
+    console.error(JSON.stringify({ event: 'cashfree_payment_verification_unavailable', attemptId: attempt.id, errorType: error instanceof Error ? error.name : 'unknown' }));
     res.status(503).json({ error: 'Payment could not be verified with Cashfree; retry the webhook' }); return;
   }
   const expectedStatus = paymentStatus === 'SUCCESS' ? 'paid' : paymentStatus === 'FAILED' || paymentStatus === 'USER_DROPPED' ? 'failed' : paymentStatus === 'AUTHORIZED' ? 'authorized' : 'pending';

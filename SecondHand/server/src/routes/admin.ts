@@ -238,76 +238,84 @@ adminRouter.get('/sellers', ...adminOnly, asyncHandler(async (req, res) => {
 adminRouter.post('/sellers/:id/approve', ...adminOnly, adminActionLimiter, asyncHandler(async (req, res) => {
   const id = idSchema.parse(req.params.id);
   emptyBodySchema.parse(req.body ?? {});
-  let application = await SellerProfile.findById(id);
-  if (!application) { res.status(404).json({ error: 'Seller application not found' }); return; }
-  if (application.status !== 'pending' && application.status !== 'approved') {
-    res.status(409).json({ error: 'Only pending seller applications can be approved' });
-    return;
-  }
-  const applicant = await User.findById(application.user).select('_id role status');
-  if (!applicant || applicant.status !== 'active' || !['buyer', 'seller'].includes(applicant.role)) {
-    res.status(409).json({ error: 'Applicant account cannot be approved' });
-    return;
-  }
-
-  if (application.status === 'pending') {
-    const reviewedAt = new Date();
-    const approved = await SellerProfile.findOneAndUpdate(
-      { _id: application._id, status: 'pending' },
-      { $set: { status: 'approved', reviewedAt, reviewedBy: req.authUser!.id }, $unset: { rejectionReason: 1 } },
-      { new: true, runValidators: true },
-    );
-    if (!approved) { res.status(409).json({ error: 'Application status changed; refresh and try again' }); return; }
-    application = approved;
-  }
-
-  if (applicant.role === 'buyer') {
-    const promoted = await User.updateOne({ _id: applicant._id, role: 'buyer', status: 'active' }, { $set: { role: 'seller' } });
-    if (promoted.modifiedCount !== 1) {
-      const currentUser = await User.findById(applicant._id).select('_id role status');
-      if (!currentUser || currentUser.role !== 'seller' || currentUser.status !== 'active') {
-        if (application.status === 'approved' && application.reviewedBy?.toString() === req.authUser!.id) {
-          await SellerProfile.updateOne({ _id: application._id, status: 'approved', reviewedBy: req.authUser!.id }, { $set: { status: 'pending' }, $unset: { reviewedAt: 1, reviewedBy: 1 } });
-        }
-        res.status(409).json({ error: 'Applicant account changed; approval could not be completed' });
-        return;
-      }
+  const application = await inTransaction(async (session) => {
+    const current = await SellerProfile.findById(id).session(session);
+    if (!current) throw Object.assign(new Error('Seller application not found'), { status: 404 });
+    if (current.status !== 'pending' && current.status !== 'approved') throw Object.assign(new Error('Only pending seller applications can be approved'), { status: 409 });
+    const applicant = await User.findById(current.user).select('_id role status').session(session);
+    if (!applicant || applicant.status !== 'active' || !['buyer', 'seller'].includes(applicant.role)) {
+      throw Object.assign(new Error('Applicant account cannot be approved'), { status: 409 });
     }
-  }
+
+    let approved = current;
+    if (current.status === 'pending') {
+      const result = await SellerProfile.findOneAndUpdate(
+        { _id: current._id, status: 'pending' },
+        { $set: { status: 'approved', reviewedAt: new Date(), reviewedBy: req.authUser!.id }, $unset: { rejectionReason: 1 } },
+        { new: true, runValidators: true, session },
+      );
+      if (!result) throw Object.assign(new Error('Application status changed; refresh and try again'), { status: 409 });
+      approved = result;
+    }
+
+    if (applicant.role === 'buyer') {
+      const promoted = await User.updateOne({ _id: applicant._id, role: 'buyer', status: 'active' }, { $set: { role: 'seller' }, $inc: { sessionVersion: 1 } }, { session });
+      if (promoted.modifiedCount !== 1) throw Object.assign(new Error('Applicant account changed; approval could not be completed'), { status: 409 });
+    }
+    return approved;
+  });
   res.json({ application });
 }));
 
 adminRouter.post('/sellers/:id/reject', ...adminOnly, adminActionLimiter, asyncHandler(async (req, res) => {
   const id = idSchema.parse(req.params.id);
   const { reason } = rejectionSchema.parse(req.body);
-  const rejected = await SellerProfile.findOneAndUpdate(
-    { _id: id, status: 'pending' },
-    { $set: { status: 'rejected', rejectionReason: reason, reviewedAt: new Date(), reviewedBy: req.authUser!.id } },
-    { new: true, runValidators: true },
-  );
-  if (!rejected) {
-    const exists = await SellerProfile.exists({ _id: id });
-    res.status(exists ? 409 : 404).json({ error: exists ? 'Only pending seller applications can be rejected' : 'Seller application not found' });
-    return;
-  }
-  await User.updateOne({ _id: rejected.user, role: 'seller' }, { $set: { role: 'buyer' } });
+  const rejected = await inTransaction(async (session) => {
+    const current = await SellerProfile.findById(id).session(session);
+    if (!current) throw Object.assign(new Error('Seller application not found'), { status: 404 });
+    if (current.status !== 'pending') throw Object.assign(new Error('Only pending seller applications can be rejected'), { status: 409 });
+    const updated = await SellerProfile.findOneAndUpdate(
+      { _id: current._id, status: 'pending' },
+      { $set: { status: 'rejected', rejectionReason: reason, reviewedAt: new Date(), reviewedBy: req.authUser!.id } },
+      { new: true, runValidators: true, session },
+    );
+    if (!updated) throw Object.assign(new Error('Application status changed; refresh and try again'), { status: 409 });
+    await User.updateOne({ _id: updated.user, role: 'seller' }, { $set: { role: 'buyer' }, $inc: { sessionVersion: 1 } }, { session });
+    return updated;
+  });
   res.json({ application: rejected });
 }));
 
 adminRouter.post('/sellers/:id/suspend', ...adminOnly, adminActionLimiter, asyncHandler(async (req, res) => {
   const id = idSchema.parse(req.params.id);
   const { reason } = suspensionSchema.parse(req.body);
-  const application = await SellerProfile.findOneAndUpdate({ _id: id, status: 'approved' }, { $set: { status: 'suspended', rejectionReason: reason, reviewedAt: new Date(), reviewedBy: req.authUser!.id } }, { new: true, runValidators: true });
-  if (!application) { res.status(409).json({ error: 'Only an approved seller can be suspended' }); return; }
-  await User.updateOne({ _id: application.user, role: 'seller' }, { $set: { status: 'suspended' }, $inc: { sessionVersion: 1 } });
+  const application = await inTransaction(async (session) => {
+    const suspended = await SellerProfile.findOneAndUpdate(
+      { _id: id, status: 'approved' },
+      { $set: { status: 'suspended', rejectionReason: reason, reviewedAt: new Date(), reviewedBy: req.authUser!.id } },
+      { new: true, runValidators: true, session },
+    );
+    if (!suspended) throw Object.assign(new Error('Only an approved seller can be suspended'), { status: 409 });
+    const account = await User.updateOne({ _id: suspended.user, role: 'seller', status: 'active' }, { $set: { status: 'suspended' }, $inc: { sessionVersion: 1 } }, { session });
+    if (account.modifiedCount !== 1) throw Object.assign(new Error('Seller account state changed; suspension was not applied'), { status: 409 });
+    return suspended;
+  });
   res.json({ application });
 }));
 
 adminRouter.post('/sellers/:id/reinstate', ...adminOnly, adminActionLimiter, asyncHandler(async (req, res) => {
   const id = idSchema.parse(req.params.id);
-  const application = await SellerProfile.findOneAndUpdate({ _id: id, status: 'suspended' }, { $set: { status: 'approved', reviewedAt: new Date(), reviewedBy: req.authUser!.id }, $unset: { rejectionReason: 1 } }, { new: true, runValidators: true });
-  if (!application) { res.status(409).json({ error: 'Only a suspended seller can be reinstated' }); return; }
-  await User.updateOne({ _id: application.user, role: 'seller', status: 'suspended' }, { $set: { status: 'active' }, $inc: { sessionVersion: 1 } });
+  const application = await inTransaction(async (session) => {
+    const reinstated = await SellerProfile.findOneAndUpdate(
+      { _id: id, status: 'suspended' },
+      { $set: { status: 'approved', reviewedAt: new Date(), reviewedBy: req.authUser!.id }, $unset: { rejectionReason: 1 } },
+      { new: true, runValidators: true, session },
+    );
+    if (!reinstated) throw Object.assign(new Error('Only a suspended seller can be reinstated'), { status: 409 });
+    const account = await User.updateOne({ _id: reinstated.user, role: 'seller', status: 'suspended' }, { $set: { status: 'active' }, $inc: { sessionVersion: 1 } }, { session });
+    if (account.modifiedCount !== 1) throw Object.assign(new Error('Seller account state changed; reinstatement was not applied'), { status: 409 });
+    return reinstated;
+  });
   res.json({ application });
 }));
 

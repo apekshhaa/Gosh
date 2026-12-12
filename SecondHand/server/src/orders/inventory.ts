@@ -8,13 +8,31 @@ import { paymentProviderUnavailable } from '../payments/provider.js';
 
 export class InventoryTransactionUnavailable extends Error {
   readonly status = 503;
-  constructor() { super('Inventory operations require MongoDB replica-set transactions'); }
+  constructor(readonly reason: 'disconnected' | 'unsupported_topology' | 'capability_probe_failed' = 'unsupported_topology') {
+    super('Inventory operations require a reachable MongoDB replica set with transaction support');
+    this.name = 'InventoryTransactionUnavailable';
+  }
+}
+
+export function supportsReplicaSetTransactions(hello: { setName?: unknown; logicalSessionTimeoutMinutes?: unknown; maxWireVersion?: unknown }): boolean {
+  return typeof hello.setName === 'string'
+    && hello.setName.length > 0
+    && typeof hello.logicalSessionTimeoutMinutes === 'number'
+    && hello.logicalSessionTimeoutMinutes > 0
+    && typeof hello.maxWireVersion === 'number'
+    && hello.maxWireVersion >= 7;
 }
 
 export async function assertReplicaSetTransactions(): Promise<void> {
-  if (!mongoose.connection.db) throw new InventoryTransactionUnavailable();
-  const hello = await mongoose.connection.db.admin().command({ hello: 1 });
-  if (typeof hello.setName !== 'string' || !hello.setName || !hello.logicalSessionTimeoutMinutes) throw new InventoryTransactionUnavailable();
+  const database = mongoose.connection.db;
+  if (mongoose.connection.readyState !== 1 || !database) throw new InventoryTransactionUnavailable('disconnected');
+  let hello: Record<string, unknown>;
+  try {
+    hello = await database.admin().command({ hello: 1 });
+  } catch {
+    throw new InventoryTransactionUnavailable('capability_probe_failed');
+  }
+  if (!supportsReplicaSetTransactions(hello)) throw new InventoryTransactionUnavailable('unsupported_topology');
 }
 
 export async function inTransaction<T>(work: (session: ClientSession) => Promise<T>): Promise<T> {
@@ -22,6 +40,8 @@ export async function inTransaction<T>(work: (session: ClientSession) => Promise
   const session = await mongoose.startSession();
   let result!: T;
   try {
+    // The MongoDB driver's withTransaction retries transient transaction errors and
+    // unknown commit results. Callbacks must therefore contain database work only.
     await session.withTransaction(async () => { result = await work(session); }, { readConcern: { level: 'snapshot' }, writeConcern: { w: 'majority' }, readPreference: 'primary' });
     return result;
   } finally { await session.endSession(); }
@@ -38,7 +58,13 @@ export async function cancelUnpaidReservation(orderId: Types.ObjectId | string, 
 
 async function releaseReservation(orderId: Types.ObjectId | string, reason: 'payment_expired' | 'buyer_cancelled', now: Date, buyerId?: string): Promise<boolean> {
   return inTransaction(async (session) => {
-    const filter = { _id: orderId, ...(buyerId ? { buyer: buyerId } : { reservationExpiresAt: { $lte: now } }), inventoryReleasedAt: null, paymentStatus: { $in: ['unpaid', 'pending', 'failed', 'expired'] }, status: 'pending_fulfillment' };
+    const filter = {
+      _id: orderId,
+      ...(buyerId ? { buyer: buyerId, reservationExpiresAt: { $gt: now } } : { reservationExpiresAt: { $lte: now } }),
+      inventoryReleasedAt: null,
+      paymentStatus: { $in: ['unpaid', 'pending', 'failed', 'expired'] },
+      status: 'pending_fulfillment',
+    };
     const order = await Order.findOne(filter).session(session);
     if (!order) return false;
 

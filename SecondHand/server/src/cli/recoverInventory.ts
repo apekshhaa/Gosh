@@ -8,7 +8,7 @@ try {
   console.info(JSON.stringify({ event: 'inventory_recovery_complete', ...result }));
   process.exitCode = 0;
 } catch (error) {
-  console.error(JSON.stringify({ event: 'inventory_recovery_failed', error: error instanceof Error ? error.message : 'unknown' }));
+  console.error(JSON.stringify({ event: 'inventory_recovery_failed', errorType: error instanceof Error ? error.name : 'unknown' }));
   process.exitCode = 1;
 } finally {
   const mongoose = await import('mongoose');

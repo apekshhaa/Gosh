@@ -16,8 +16,10 @@ import { productsRouter } from './routes/products.js';
 import { ordersRouter } from './routes/orders.js';
 import { paymentsRouter } from './routes/payments.js';
 import { promises as fs } from 'node:fs';
-import path from 'node:path';
 import mongoose from 'mongoose';
+import { supportsReplicaSetTransactions } from './orders/inventory.js';
+import { getInventoryRecoveryWorkerHealth } from './workers/inventoryRecovery.js';
+import { getLocalProductImagePath, isValidProductImageName } from './storage/productImages.js';
 
 export const app = express();
 app.disable('x-powered-by');
@@ -28,17 +30,41 @@ app.use(cookieParser());
 app.use(requireTrustedOrigin);
 
 const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 20, standardHeaders: 'draft-8', legacyHeaders: false, skip: () => env.NODE_ENV === 'test', message: { error: 'Too many authentication attempts. Please try again later.' } });
-app.get('/api/v1/health', (_req, res) => { res.json({ status: 'ok' }); });
-app.get('/api/v1/health/ready', (_req, res) => {
-  const ready = mongoose.connection.readyState === 1;
-  res.status(ready ? 200 : 503).json({ status: ready ? 'ready' : 'not_ready', database: ready ? 'connected' : 'disconnected' });
-});
+app.get('/api/v1/health', (_req, res) => { res.json({ status: 'live' }); });
+app.get('/api/v1/health/ready', asyncHandler(async (_req, res) => {
+  let database: 'connected' | 'disconnected' | 'unavailable' = 'disconnected';
+  let transactions = false;
+  const connection = mongoose.connection;
+  if (connection.readyState === 1 && connection.db) {
+    try {
+      await connection.db.admin().command({ ping: 1, maxTimeMS: 3000 });
+      database = 'connected';
+      const hello = await connection.db.admin().command({ hello: 1, maxTimeMS: 3000 });
+      transactions = supportsReplicaSetTransactions(hello);
+    } catch {
+      database = 'unavailable';
+    }
+  }
+  const inventoryWorker = getInventoryRecoveryWorkerHealth();
+  const ready = database === 'connected' && transactions && inventoryWorker.healthy;
+  res.status(ready ? 200 : 503).json({
+    status: ready ? 'ready' : 'not_ready',
+    database,
+    transactions: transactions ? 'supported' : 'unsupported',
+    inventoryWorker,
+  });
+}));
 app.get('/api/v1/uploads/:owner/:filename', asyncHandler(async (req, res) => {
   const owner = req.params.owner;
   const imageName = req.params.filename;
-  if (typeof owner !== 'string' || !/^[a-f\d]{24}$/i.test(owner) || typeof imageName !== 'string' || !/^[a-f0-9-]{36}\.(?:jpg|png|webp)$/i.test(imageName)) { res.status(404).json({ error: 'Image not found' }); return; }
-  const filename = path.join(process.cwd(), 'uploads', owner, imageName);
-  try { await fs.access(filename); res.setHeader('Cache-Control', 'public, max-age=86400'); res.sendFile(filename); }
+  if (typeof owner !== 'string' || !/^[a-f\d]{24}$/i.test(owner) || typeof imageName !== 'string' || !isValidProductImageName(imageName)) { res.status(404).json({ error: 'Image not found' }); return; }
+  const filename = getLocalProductImagePath(owner, imageName);
+  try {
+    await fs.access(filename);
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    res.sendFile(filename);
+  }
   catch { res.status(404).json({ error: 'Image not found' }); }
 }));
 app.use('/api/v1/auth', authLimiter, authRouter);

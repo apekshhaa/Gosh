@@ -19,6 +19,7 @@ import { DeliveryVerification } from '../models/DeliveryVerification.js';
 import { Payout } from '../models/Payout.js';
 import { ensurePayoutRecord } from '../payouts/ledger.js';
 import { BuyerDeliveryAcknowledgement } from '../models/BuyerDeliveryAcknowledgement.js';
+import { SellerProfile } from '../models/SellerProfile.js';
 
 export const ordersRouter = Router();
 const createLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: 'draft-8', legacyHeaders: false, skip: () => env.NODE_ENV === 'test' });
@@ -75,6 +76,12 @@ ordersRouter.post('/', ...BUYER, createLimiter, asyncHandler(async (req, res) =>
       const sellerIds = new Set(products.map((product) => String(product.seller)));
       if (sellerIds.size !== 1) throw Object.assign(new Error('An order can contain items from only one seller'), { status: 400 });
       if (sellerIds.has(req.authUser!.id)) throw Object.assign(new Error('You cannot purchase your own listings'), { status: 400 });
+      const sellerId = [...sellerIds][0]!;
+      const [seller, approvedProfile] = await Promise.all([
+        User.findOne({ _id: sellerId, role: 'seller', status: 'active' }).select('_id').session(session),
+        SellerProfile.exists({ user: sellerId, status: 'approved' }).session(session),
+      ]);
+      if (!seller || !approvedProfile) throw Object.assign(new Error('This seller is not currently able to accept orders'), { status: 409 });
       const byId = new Map(products.map((product) => [String(product._id), product]));
       const snapshots = canonical.map((line) => {
         const product = byId.get(line.productId)!;
@@ -140,7 +147,7 @@ ordersRouter.post('/:id/payment-attempts', ...BUYER, createLimiter, asyncHandler
       await attempt.save();
     } catch (error) {
       // Network errors are indeterminate: retain the same provider order/idempotency key for safe retry.
-      console.error(JSON.stringify({ event: 'cashfree_order_creation_unconfirmed', attemptId: attempt.id, error: error instanceof Error ? error.message : 'unknown' }));
+      console.error(JSON.stringify({ event: 'cashfree_order_creation_unconfirmed', attemptId: attempt.id, errorType: error instanceof Error ? error.name : 'unknown' }));
       res.status(503).json({ error: 'Payment session status is not confirmed; retry with the same Idempotency-Key' }); return;
     }
   }
@@ -150,8 +157,19 @@ ordersRouter.post('/:id/payment-attempts', ...BUYER, createLimiter, asyncHandler
 ordersRouter.post('/:id/cancel', ...BUYER, asyncHandler(async (req, res) => {
   const id = idSchema.parse(req.params.id);
   const released = await cancelUnpaidReservation(id, req.authUser!.id);
-  if (!released) { res.status(409).json({ error: 'Order cannot be cancelled while payment is active or fulfillment has started' }); return; }
-  res.status(200).json({ cancelled: true });
+  if (!released) {
+    const alreadyCancelled = await Order.exists({
+      _id: id,
+      buyer: req.authUser!.id,
+      status: 'cancelled',
+      reservationReleaseReason: 'buyer_cancelled',
+      inventoryReleasedAt: { $ne: null },
+    });
+    if (alreadyCancelled) { res.status(200).json({ cancelled: true, replayed: true }); return; }
+    res.status(409).json({ error: 'Order cannot be cancelled while payment is active, the reservation has expired, or fulfillment has started' });
+    return;
+  }
+  res.status(200).json({ cancelled: true, replayed: false });
 }));
 
 ordersRouter.get('/mine', ...BUYER, asyncHandler(async (req, res) => {
@@ -195,38 +213,47 @@ ordersRouter.patch('/seller/:id/status', ...SELLER, asyncHandler(async (req, res
 ordersRouter.post('/seller/:id/shipment', ...SELLER, asyncHandler(async (req, res) => {
   const id = idSchema.parse(req.params.id);
   const input = shipmentSchema.parse(req.body);
-  const order = await Order.findOne({ _id: id, seller: req.authUser!.id });
-  if (!order) { res.status(404).json({ error: 'Order not found' }); return; }
-  if (order.paymentStatus !== 'paid') { res.status(409).json({ error: 'Shipment cannot be submitted before payment is confirmed' }); return; }
-  if (order.status === 'cancelled' || ['refunded', 'partially_refunded'].includes(order.paymentStatus) || order.disputeStatus === 'open') {
-    res.status(409).json({ error: 'Shipment cannot be submitted for a cancelled, refunded or disputed order' }); return;
-  }
-  if (await Shipment.exists({ order: order._id })) { res.status(409).json({ error: 'Shipment has already been submitted' }); return; }
   const shippedAt = new Date(input.shippedAt);
-  let shipment;
   try {
-    shipment = await Shipment.create({
-    order: order._id,
-    seller: order.seller,
-    courierName: input.courierName,
-    trackingId: input.trackingId,
-    shippedAt,
-    history: [{ actor: req.authUser!.id, courierName: input.courierName, trackingId: input.trackingId, shippedAt, recordedAt: new Date() }],
+    const shipment = await inTransaction(async (session) => {
+      const order = await Order.findOne({ _id: id, seller: req.authUser!.id }).session(session);
+      if (!order) throw Object.assign(new Error('Order not found'), { status: 404 });
+      if (order.paymentStatus !== 'paid') throw Object.assign(new Error('Shipment cannot be submitted before payment is confirmed'), { status: 409 });
+      if (order.status === 'cancelled' || ['refunded', 'partially_refunded'].includes(order.paymentStatus) || order.disputeStatus === 'open') {
+        throw Object.assign(new Error('Shipment cannot be submitted for a cancelled, refunded or disputed order'), { status: 409 });
+      }
+      if (!['pending_fulfillment', 'processing'].includes(order.status)) {
+        throw Object.assign(new Error('Shipment cannot be submitted from the current fulfillment status'), { status: 409 });
+      }
+      if (await Shipment.exists({ order: order._id }).session(session)) {
+        throw Object.assign(new Error('Shipment has already been submitted'), { status: 409 });
+      }
+      const [created] = await Shipment.create([{
+        order: order._id,
+        seller: order.seller,
+        courierName: input.courierName,
+        trackingId: input.trackingId,
+        shippedAt,
+        history: [{ actor: req.authUser!.id, courierName: input.courierName, trackingId: input.trackingId, shippedAt, recordedAt: new Date() }],
+      }], { session });
+      const updated = await Order.updateOne(
+        { _id: order._id, seller: req.authUser!.id, paymentStatus: 'paid', status: order.status, disputeStatus: { $ne: 'open' } },
+        { $set: { status: 'shipped' }, $push: { statusHistory: { actor: req.authUser!.id, action: 'seller_fulfillment', fromStatus: order.status, toStatus: 'shipped', reason: `Shipment submitted via ${input.courierName}: ${input.trackingId}`, at: new Date() } } },
+        { session },
+      );
+      if (updated.modifiedCount !== 1) throw Object.assign(new Error('Order changed while submitting shipment'), { status: 409 });
+      await DeliveryVerification.findOneAndUpdate(
+        { order: order._id },
+        { $setOnInsert: { order: order._id, status: 'unverified', source: 'unverified', trackingReference: input.trackingId, auditHistory: [] } },
+        { upsert: true, new: true, session },
+      );
+      return created!;
     });
+    res.status(201).json({ shipment, payoutTriggered: false });
   } catch (error) {
     if ((error as { code?: number }).code === 11000) { res.status(409).json({ error: 'Shipment has already been submitted' }); return; }
     throw error;
   }
-  await Order.updateOne({ _id: order._id, seller: req.authUser!.id }, {
-    $set: { status: 'shipped' },
-    $push: { statusHistory: { actor: req.authUser!.id, action: 'seller_fulfillment', fromStatus: order.status, toStatus: 'shipped', reason: `Shipment submitted via ${input.courierName}: ${input.trackingId}`, at: new Date() } },
-  });
-  await DeliveryVerification.findOneAndUpdate(
-    { order: order._id },
-    { $setOnInsert: { order: order._id, status: 'unverified', source: 'unverified', trackingReference: input.trackingId, auditHistory: [] } },
-    { upsert: true, new: true },
-  );
-  res.status(201).json({ shipment, payoutTriggered: false });
 }));
 
 ordersRouter.post('/mine/:id/delivery-confirmation', ...BUYER, asyncHandler(async (req, res) => {
