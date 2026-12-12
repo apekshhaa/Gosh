@@ -1,4 +1,4 @@
-export function normalizeApiBaseUrl(value: string | undefined): string | undefined {
+export function normalizeApiBaseUrl(value: string | undefined, production = false): string | undefined {
   const trimmed = value?.trim();
   if (!trimmed) return undefined;
 
@@ -6,11 +6,14 @@ export function normalizeApiBaseUrl(value: string | undefined): string | undefin
   if (!['http:', 'https:'].includes(url.protocol)) {
     throw new Error('VITE_API_BASE_URL must use HTTP or HTTPS');
   }
+  if (url.protocol !== 'https:' && production) {
+    throw new Error('VITE_API_BASE_URL must use HTTPS in production');
+  }
   return url.toString().replace(/\/+$/, '');
 }
 
 export function resolveApiBaseUrl(configuredBase: string | undefined, production: boolean): string {
-  const normalized = normalizeApiBaseUrl(configuredBase);
+  const normalized = normalizeApiBaseUrl(configuredBase, production);
   if (normalized) return normalized;
   if (production) throw new Error('VITE_API_BASE_URL is required for production builds');
 

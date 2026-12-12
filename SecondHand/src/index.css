@@ -87,8 +87,8 @@ option {
 }
 
 :focus-visible {
-  outline: 2px solid #9b6b50;
-  outline-offset: 3px;
+  outline: 2px solid #9b6b50 !important;
+  outline-offset: 3px !important;
 }
 
 @media (prefers-reduced-motion: reduce) {
