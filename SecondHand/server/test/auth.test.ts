@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import mongoose from 'mongoose';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import request from 'supertest';
@@ -6,9 +6,15 @@ import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
 import { app } from '../src/app.js';
 import { User } from '../src/models/User.js';
+import { AccountToken } from '../src/models/AccountToken.js';
+import { AccountLifecycleEvent } from '../src/models/AccountLifecycleEvent.js';
 import { SellerProfile } from '../src/models/SellerProfile.js';
 import { Product } from '../src/models/Product.js';
+import { Order } from '../src/models/Order.js';
+import { Payout } from '../src/models/Payout.js';
+import { PayoutAdjustment } from '../src/models/PayoutAdjustment.js';
 import { getSessionCookieOptions } from '../src/routes/auth.js';
+import { accountEmailTransport } from '../src/services/accountEmail.js';
 
 let mongo: MongoMemoryReplSet;
 beforeAll(async () => {
@@ -16,10 +22,12 @@ beforeAll(async () => {
   await mongoose.connect(mongo.getUri());
   await Promise.all(Object.values(mongoose.connection.collections).map((collection) => collection.deleteMany({})));
 });
-afterEach(async () => { await Promise.all(Object.values(mongoose.connection.collections).map((collection) => collection.deleteMany({}))); });
+beforeEach(() => { vi.spyOn(accountEmailTransport, 'send').mockResolvedValue(); });
+afterEach(async () => { vi.restoreAllMocks(); await Promise.all(Object.values(mongoose.connection.collections).map((collection) => collection.deleteMany({}))); });
 afterAll(async () => { await mongoose.disconnect(); if (mongo) await mongo.stop(); });
 
 const apiPost = (path: string) => request(app).post(path).set('Origin', 'http://localhost:3000');
+const apiDelete = (path: string) => request(app).delete(path).set('Origin', 'http://localhost:3000');
 const applicationBody = {
   displayName: 'Asha’s Closet',
   legalName: 'Asha Rao',
@@ -31,6 +39,7 @@ describe('authentication', () => {
   it('registers a user with a hashed password and buyer defaults', async () => {
     const response = await apiPost('/api/v1/auth/register').send({ name: 'Asha Rao', email: 'ASHA@example.com', password: 'secure-password-123' });
     expect(response.status).toBe(201);
+    expect(response.body.verificationEmailSent).toBe(true);
     expect(response.body.user).toMatchObject({ name: 'Asha Rao', email: 'asha@example.com', role: 'buyer', status: 'active', emailVerified: false, phoneVerified: false });
     const cookie = response.headers['set-cookie'][0] as string;
     expect(cookie).toContain('HttpOnly');
@@ -126,6 +135,215 @@ describe('authentication', () => {
     expect(response.headers['set-cookie'][0]).toContain('Expires=Thu, 01 Jan 1970');
     const oldSession = await request(app).get('/api/v1/users/me').set('Cookie', cookie);
     expect(oldSession.status).toBe(401);
+  });
+
+  it('verifies an email once and invalidates the pre-verification session', async () => {
+    const registered = await register('verify@example.com');
+    const token = emailToken('Verify your GOSH email');
+    const stored = await AccountToken.collection.findOne({ user: new mongoose.Types.ObjectId(registered.user.id), purpose: 'email_verification' });
+    expect(stored?.tokenHash).not.toBe(token);
+
+    const verified = await apiPost('/api/v1/auth/verify-email').send({ token });
+    expect(verified.status).toBe(200);
+    expect(verified.body.user.emailVerified).toBe(true);
+    expect((await User.findById(registered.user.id))?.emailVerifiedAt).toBeInstanceOf(Date);
+    expect((await request(app).get('/api/v1/auth/me').set('Cookie', registered.cookie)).status).toBe(401);
+    expect((await request(app).get('/api/v1/auth/me').set('Cookie', verified.headers['set-cookie'] as string)).status).toBe(200);
+    expect((await apiPost('/api/v1/auth/verify-email').send({ token })).status).toBe(400);
+    expect(await AccountLifecycleEvent.countDocuments({ user: registered.user.id, action: 'email_verified' })).toBe(1);
+  });
+
+  it('rejects invalid tokens, expires verification tokens, and enforces attempt limits', async () => {
+    const registered = await register('verify-expired@example.com');
+    const token = emailToken('Verify your GOSH email');
+    expect((await apiPost('/api/v1/auth/verify-email').send({ token: 'A'.repeat(43) })).status).toBe(400);
+    await AccountToken.updateOne(
+      { user: registered.user.id, purpose: 'email_verification' },
+      { $set: { expiresAt: new Date(Date.now() - 1000) } },
+    );
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      expect((await apiPost('/api/v1/auth/verify-email').send({ token })).status).toBe(400);
+    }
+    const stored = await AccountToken.findOne({ user: registered.user.id, purpose: 'email_verification' });
+    expect(stored?.attempts).toBe(5);
+    await AccountToken.updateOne({ _id: stored?._id }, { $set: { expiresAt: new Date(Date.now() + 60_000) } });
+    expect((await apiPost('/api/v1/auth/verify-email').send({ token })).status).toBe(400);
+    expect((await User.findById(registered.user.id))?.emailVerified).toBe(false);
+  });
+
+  it('resends verification instructions with a cooldown and a generic response', async () => {
+    const registered = await register('resend@example.com');
+    await AccountToken.updateOne(
+      { user: registered.user.id, purpose: 'email_verification' },
+      { $set: { createdAt: new Date(Date.now() - 61_000) } },
+    );
+    const response = await apiPost('/api/v1/auth/resend-verification').set('Cookie', registered.cookie).send({});
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({ status: 'sent', cooldownSeconds: 60 });
+    expect(vi.mocked(accountEmailTransport.send).mock.calls).toHaveLength(2);
+    const cooldown = await apiPost('/api/v1/auth/resend-verification').set('Cookie', registered.cookie).send({});
+    expect(cooldown.status).toBe(429);
+    expect(cooldown.body.retryAfterSeconds).toBe(60);
+  });
+
+  it('reports signup email delivery failure without leaking the token and permits a resend', async () => {
+    const send = vi.mocked(accountEmailTransport.send);
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    send.mockRejectedValueOnce(Object.assign(new Error('private SMTP details'), { code: 'ETIMEDOUT' }));
+    const registered = await apiPost('/api/v1/auth/register').send({ name: 'Retry Email', email: 'email-retry@example.com', password: 'secure-password-123' });
+    expect(registered.status).toBe(201);
+    expect(registered.body.verificationEmailSent).toBe(false);
+    expect(await AccountToken.countDocuments({ purpose: 'email_verification' })).toBe(0);
+    expect(await AccountLifecycleEvent.countDocuments({ action: 'email_delivery_failed' })).toBe(1);
+    expect(JSON.stringify(errorLog.mock.calls)).not.toContain('private SMTP details');
+    const resent = await apiPost('/api/v1/auth/resend-verification').set('Cookie', registered.headers['set-cookie'] as string).send({});
+    expect(resent.status).toBe(200);
+    expect(await AccountToken.countDocuments({ purpose: 'email_verification' })).toBe(1);
+  });
+
+  it('returns the same password-reset response for known and unknown accounts', async () => {
+    const registered = await register('forgot@example.com');
+    await User.updateOne({ _id: registered.user.id }, { $set: { emailVerified: true } });
+    const known = await apiPost('/api/v1/auth/forgot-password').send({ email: 'forgot@example.com' });
+    const unknown = await apiPost('/api/v1/auth/forgot-password').send({ email: 'missing@example.com' });
+    expect(known.status).toBe(200);
+    expect(unknown.status).toBe(200);
+    expect(known.body).toEqual(unknown.body);
+    expect(vi.mocked(accountEmailTransport.send).mock.calls).toHaveLength(2);
+  });
+
+  it('resets a password once, invalidates existing sessions, and permits login only with the new password', async () => {
+    const registered = await register('reset@example.com');
+    await User.updateOne({ _id: registered.user.id }, { $set: { emailVerified: true } });
+    await apiPost('/api/v1/auth/forgot-password').send({ email: 'reset@example.com' });
+    const token = emailToken('Reset your GOSH password');
+    const reset = await apiPost('/api/v1/auth/reset-password').send({ token, password: 'new-secure-password-456' });
+    expect(reset.status).toBe(200);
+    expect(reset.headers['set-cookie'][0]).toContain('Expires=Thu, 01 Jan 1970');
+    expect((await request(app).get('/api/v1/auth/me').set('Cookie', registered.cookie)).status).toBe(401);
+    expect((await apiPost('/api/v1/auth/login').send({ email: 'reset@example.com', password: 'secure-password-123' })).status).toBe(401);
+    expect((await apiPost('/api/v1/auth/login').send({ email: 'reset@example.com', password: 'new-secure-password-456' })).status).toBe(200);
+    expect((await apiPost('/api/v1/auth/reset-password').send({ token, password: 'another-secure-password-789' })).status).toBe(400);
+    expect((await User.findById(registered.user.id).select('+sessionVersion'))?.sessionVersion).toBe(1);
+    expect(await AccountLifecycleEvent.countDocuments({ user: registered.user.id, action: 'password_reset' })).toBe(1);
+  });
+
+  it('rejects expired password reset tokens without changing the existing password', async () => {
+    const registered = await register('reset-expired@example.com');
+    await User.updateOne({ _id: registered.user.id }, { $set: { emailVerified: true } });
+    await apiPost('/api/v1/auth/forgot-password').send({ email: 'reset-expired@example.com' });
+    const token = emailToken('Reset your GOSH password');
+    await AccountToken.updateOne(
+      { user: registered.user.id, purpose: 'password_reset' },
+      { $set: { expiresAt: new Date(Date.now() - 1000) } },
+    );
+    expect((await apiPost('/api/v1/auth/reset-password').send({ token, password: 'new-secure-password-456' })).status).toBe(410);
+    expect((await apiPost('/api/v1/auth/login').send({ email: 'reset-expired@example.com', password: 'secure-password-123' })).status).toBe(200);
+  });
+
+  it('blocks account closure while buyer or seller orders remain unresolved', async () => {
+    const registered = await register('close-order@example.com');
+    await createClosureOrder(registered.user.id, new mongoose.Types.ObjectId().toString());
+    const badPhrase = await apiDelete('/api/v1/auth/me').set('Cookie', registered.cookie).send({ confirmationPhrase: 'close my account' });
+    expect(badPhrase.status).toBe(400);
+    const response = await apiDelete('/api/v1/auth/me').set('Cookie', registered.cookie).send({ confirmationPhrase: 'CLOSE MY ACCOUNT' });
+    expect(response.status).toBe(409);
+    expect(response.body.blockers).toContain('Resolve active orders, payment holds, or open disputes before closing your account.');
+    expect((await User.findById(registered.user.id))?.status).toBe('active');
+    expect((await request(app).get('/api/v1/auth/me').set('Cookie', registered.cookie)).status).toBe(200);
+  });
+
+  it('blocks account closure while payouts or payout adjustments remain unresolved', async () => {
+    const registered = await register('close-payout@example.com');
+    await User.updateOne({ _id: registered.user.id }, { $set: { role: 'seller' } });
+    await Payout.create({
+      order: new mongoose.Types.ObjectId(),
+      seller: registered.user.id,
+      productSubtotalPaise: 10000,
+      commissionRateBps: 500,
+      commissionAmountPaise: 500,
+      sellerNetPaise: 9500,
+      status: 'processing',
+      idempotencyKey: 'close-active-payout-0001',
+      providerName: 'disabled',
+    });
+
+    const response = await apiDelete('/api/v1/auth/me').set('Cookie', registered.cookie).send({ confirmationPhrase: 'CLOSE MY ACCOUNT' });
+    expect(response.status).toBe(409);
+    expect(response.body.blockers).toContain('Resolve pending or failed payouts before closing your account.');
+    expect((await User.findById(registered.user.id))?.status).toBe('active');
+  });
+
+  it('prevents administrator self-closure', async () => {
+    const cookie = await createAdmin('close-admin@example.com');
+    const response = await apiDelete('/api/v1/auth/me').set('Cookie', cookie).send({ confirmationPhrase: 'CLOSE MY ACCOUNT' });
+    expect(response.status).toBe(403);
+    expect((await User.findOne({ email: 'close-admin@example.com' }))?.status).toBe('active');
+  });
+
+  it('blocks account closure while the seller has approved or pending listings', async () => {
+    const registered = await register('close-listing@example.com');
+    await User.updateOne({ _id: registered.user.id }, { $set: { role: 'seller' } });
+    await Product.create({ seller: registered.user.id, title: 'Active listing', description: 'An active seller listing.', category: 'tops', size: 'M', condition: 'excellent', pricePaise: 10000, status: 'pending_review' });
+
+    const response = await apiDelete('/api/v1/auth/me').set('Cookie', registered.cookie).send({ confirmationPhrase: 'CLOSE MY ACCOUNT' });
+    expect(response.status).toBe(409);
+    expect(response.body.blockers).toContain('Remove or resolve active and pending seller listings before closing your account.');
+    expect((await User.findById(registered.user.id))?.status).toBe('active');
+  });
+
+  it('blocks closure for open payout adjustments and unsettled delivered seller orders', async () => {
+    const registered = await register('close-adjustment@example.com');
+    await User.updateOne({ _id: registered.user.id }, { $set: { role: 'seller' } });
+    const payout = await Payout.create({
+      order: new mongoose.Types.ObjectId(),
+      seller: registered.user.id,
+      productSubtotalPaise: 10000,
+      commissionRateBps: 500,
+      commissionAmountPaise: 500,
+      sellerNetPaise: 9500,
+      status: 'paid',
+      idempotencyKey: 'close-paid-payout-0001',
+      providerName: 'mock',
+    });
+    await PayoutAdjustment.create({
+      order: payout.order,
+      payout: payout._id,
+      seller: registered.user.id,
+      refundAmountPaise: 1000,
+      originalSellerNetPaise: 9500,
+      recoveryObligationPaise: 950,
+      idempotencyKey: 'close-open-adjustment-0001',
+      reason: 'Open refund accounting adjustment',
+      recordedBy: new mongoose.Types.ObjectId(),
+    });
+    const adjustmentBlock = await apiDelete('/api/v1/auth/me').set('Cookie', registered.cookie).send({ confirmationPhrase: 'CLOSE MY ACCOUNT' });
+    expect(adjustmentBlock.status).toBe(409);
+
+    await PayoutAdjustment.deleteMany({ seller: registered.user.id });
+    await Payout.deleteMany({ seller: registered.user.id });
+    await createClosureOrder(new mongoose.Types.ObjectId().toString(), registered.user.id, 'delivered', 'paid');
+    const payoutBlock = await apiDelete('/api/v1/auth/me').set('Cookie', registered.cookie).send({ confirmationPhrase: 'CLOSE MY ACCOUNT' });
+    expect(payoutBlock.status).toBe(409);
+  });
+
+  it('closes and anonymizes an account, seller profile, tokens, and prior sessions', async () => {
+    const registered = await register('close-success@example.com');
+    await User.updateOne({ _id: registered.user.id }, { $set: { role: 'seller', phone: '9876543210' } });
+    await createApprovedSellerProfile(registered.user.id);
+    const response = await apiDelete('/api/v1/auth/me').set('Cookie', registered.cookie).send({ confirmationPhrase: 'CLOSE MY ACCOUNT' });
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({ status: 'closed', message: expect.any(String) });
+    const closed = await User.findById(registered.user.id).select('+sessionVersion');
+    expect(closed).toMatchObject({ name: 'Closed account', role: 'seller', status: 'closed', emailVerified: false, phoneVerified: false, sessionVersion: 1 });
+    expect(closed?.email).toContain('@accounts.invalid');
+    expect(closed?.closedAt).toBeInstanceOf(Date);
+    expect(closed?.phone).toBeUndefined();
+    expect(await AccountToken.countDocuments({ user: registered.user.id })).toBe(0);
+    expect(await AccountLifecycleEvent.countDocuments({ user: registered.user.id, action: 'account_closed' })).toBe(1);
+    const profile = await SellerProfile.findOne({ user: registered.user.id });
+    expect(profile).toMatchObject({ displayName: 'Closed seller', legalName: 'Closed seller', status: 'suspended', address: { city: 'Removed', state: 'Removed' } });
+    expect((await request(app).get('/api/v1/auth/me').set('Cookie', registered.cookie)).status).toBe(401);
   });
 });
 
@@ -275,5 +493,40 @@ async function createApprovedSellerProfile(userId: string) {
     agreementVersion: 'v1',
     agreementAcceptedAt: new Date(),
     status: 'approved',
+  });
+}
+
+function emailToken(subject: string) {
+  const message = vi.mocked(accountEmailTransport.send).mock.calls.map(([sent]) => sent).find((sent) => sent.subject === subject);
+  if (!message) throw new Error(`No test email was sent with subject "${subject}"`);
+  const link = message.text.match(/https?:\/\/\S+/)?.[0];
+  if (!link) throw new Error('Test email did not contain a link');
+  const token = new URL(link).searchParams.get('token');
+  if (!token) throw new Error('Test email link did not contain a token');
+  return token;
+}
+
+async function createClosureOrder(buyer: string, seller: string, status = 'pending_fulfillment', paymentStatus = 'unpaid') {
+  return Order.create({
+    orderNumber: `GSH-${new mongoose.Types.ObjectId().toHexString().toUpperCase()}`,
+    buyer,
+    seller,
+    idempotencyKey: `closure-${new mongoose.Types.ObjectId().toString()}`,
+    requestHash: 'a'.repeat(64),
+    items: [{ product: new mongoose.Types.ObjectId(), title: 'Archived coat', quantity: 1, unitPricePaise: 10000 }],
+    itemSubtotalPaise: 10000,
+    shippingPaise: 0,
+    discountsPaise: 0,
+    taxesPaise: 0,
+    totalPaise: 10000,
+    commissionRateBps: 500,
+    commissionBasisPaise: 10000,
+    sellerCommissionPaise: 500,
+    buyerMarketplaceFeePaise: 0,
+    platformCommissionPaise: 500,
+    sellerSharePaise: 9500,
+    status,
+    paymentStatus,
+    reservationExpiresAt: new Date(Date.now() + 60_000),
   });
 }

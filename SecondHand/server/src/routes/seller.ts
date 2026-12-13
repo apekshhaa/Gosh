@@ -9,6 +9,7 @@ import { env } from '../config/env.js';
 import { z } from 'zod';
 import rateLimit from 'express-rate-limit';
 import { isProductImageOwnedBy, storeProductImage } from '../storage/productImages.js';
+import { inTransaction } from '../orders/inventory.js';
 
 export const sellerRouter = Router();
 const productInput = z.object({
@@ -45,11 +46,6 @@ sellerRouter.post('/apply', requireAuth, asyncHandler(async (req, res) => {
     return;
   }
   const input = applicationSchema.parse(req.body);
-  const user = await User.findById(req.authUser!.id).select('_id role status');
-  if (!user || user.status !== 'active' || user.role !== 'buyer') {
-    res.status(409).json({ error: 'This account cannot submit a seller application' });
-    return;
-  }
   const application = {
     displayName: input.displayName,
     legalName: input.legalName,
@@ -59,25 +55,30 @@ sellerRouter.post('/apply', requireAuth, asyncHandler(async (req, res) => {
     submittedAt: new Date(),
     status: 'pending' as const,
   };
-  const previous = await SellerProfile.findOne({ user: user._id }).select('_id status');
-  if (previous && previous.status !== 'rejected') {
-    res.status(409).json({ error: 'An active seller application already exists' });
-    return;
-  }
-  if (previous) {
-    const reapplied = await SellerProfile.findOneAndUpdate(
-      { _id: previous._id, user: user._id, status: 'rejected' },
-      { $set: application, $unset: { reviewedAt: 1, reviewedBy: 1, rejectionReason: 1 } },
-      { new: true, runValidators: true },
-    );
-    if (!reapplied) {
-      res.status(409).json({ error: 'The seller application status changed; refresh and try again' });
-      return;
+  const created = await inTransaction(async (session) => {
+    const user = await User.findOneAndUpdate(
+      { _id: req.authUser!.id, role: 'buyer', status: 'active' },
+      { $inc: { activityVersion: 1 } },
+      { new: true, session },
+    ).select('_id');
+    if (!user) throw Object.assign(new Error('This account cannot submit a seller application'), { status: 409 });
+
+    const previous = await SellerProfile.findOne({ user: user._id }).select('_id status').session(session);
+    if (previous && previous.status !== 'rejected') {
+      throw Object.assign(new Error('An active seller application already exists'), { status: 409 });
     }
-    res.status(201).json({ application: reapplied });
-    return;
-  }
-  const created = await SellerProfile.create({ user: user._id, ...application });
+    if (previous) {
+      const reapplied = await SellerProfile.findOneAndUpdate(
+        { _id: previous._id, user: user._id, status: 'rejected' },
+        { $set: application, $unset: { reviewedAt: 1, reviewedBy: 1, rejectionReason: 1 } },
+        { new: true, runValidators: true, session },
+      );
+      if (!reapplied) throw Object.assign(new Error('The seller application status changed; refresh and try again'), { status: 409 });
+      return reapplied;
+    }
+    const [newApplication] = await SellerProfile.create([{ user: user._id, ...application }], { session });
+    return newApplication!;
+  });
   res.status(201).json({ application: created });
 }));
 
@@ -112,7 +113,16 @@ sellerRouter.post('/products', ...approvedSeller, listingLimiter, asyncHandler(a
   const input = productInput.parse(req.body);
   const imageError = validateOwnedImages(input.imageUrls, req.authUser!.id);
   if (imageError) { res.status(imageError.status).json({ error: imageError.message }); return; }
-  const product = await Product.create({ ...input, seller: req.authUser!.id, status: 'pending_review' });
+  const product = await inTransaction(async (session) => {
+    const seller = await User.updateOne(
+      { _id: req.authUser!.id, role: 'seller', status: 'active' },
+      { $inc: { activityVersion: 1 } },
+      { session },
+    );
+    if (seller.modifiedCount !== 1) throw Object.assign(new Error('Seller account is no longer active'), { status: 409 });
+    const [created] = await Product.create([{ ...input, seller: req.authUser!.id, status: 'pending_review' }], { session });
+    return created!;
+  });
   res.status(201).json({ product });
 }));
 
@@ -124,17 +134,26 @@ sellerRouter.patch('/products/:id', ...approvedSeller, listingLimiter, requirePr
     if (imageError) { res.status(imageError.status).json({ error: imageError.message }); return; }
   }
   if (!Object.keys(input).length) { res.status(400).json({ error: 'At least one product field is required' }); return; }
-  const current = await Product.findOne({ _id: id, seller: req.authUser!.id });
-  if (!current) { res.status(404).json({ error: 'Product not found' }); return; }
-  if (['sold', 'removed'].includes(current.status)) { res.status(409).json({ error: 'This listing can no longer be edited' }); return; }
-  Object.assign(current, input);
-  current.status = 'pending_review';
-  current.reviewedBy = undefined;
-  current.reviewedAt = undefined;
-  current.rejectionReason = undefined;
-  current.moderationReason = undefined;
-  await current.save();
-  res.json({ product: current });
+  const updated = await inTransaction(async (session) => {
+    const seller = await User.updateOne(
+      { _id: req.authUser!.id, role: 'seller', status: 'active' },
+      { $inc: { activityVersion: 1 } },
+      { session },
+    );
+    if (seller.modifiedCount !== 1) throw Object.assign(new Error('Seller account is no longer active'), { status: 409 });
+    const current = await Product.findOne({ _id: id, seller: req.authUser!.id }).session(session);
+    if (!current) throw Object.assign(new Error('Product not found'), { status: 404 });
+    if (['sold', 'removed'].includes(current.status)) throw Object.assign(new Error('This listing can no longer be edited'), { status: 409 });
+    Object.assign(current, input);
+    current.status = 'pending_review';
+    current.reviewedBy = undefined;
+    current.reviewedAt = undefined;
+    current.rejectionReason = undefined;
+    current.moderationReason = undefined;
+    await current.save({ session });
+    return current;
+  });
+  res.json({ product: updated });
 }));
 
 sellerRouter.delete('/products/:id', ...approvedSeller, listingLimiter, requireProductOwner, asyncHandler(async (req, res) => {

@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { Payout } from '../models/Payout.js';
+import { User } from '../models/User.js';
 import { evaluatePayoutEligibility } from './eligibility.js';
 import mongoose from 'mongoose';
 import { inTransaction } from '../orders/inventory.js';
@@ -25,12 +26,18 @@ export async function ensurePayoutRecord(order: LedgerOrder, suppliedSession?: m
     if (!fresh) return null;
     const existing = await Payout.findOne({ order: fresh._id }).session(session);
     if (existing?.status === 'paid') return existing;
+    if (existing?.status === 'failed' || existing?.status === 'initiated' || existing?.status === 'processing') return existing;
+    const sellerActivity = await User.updateOne(
+      { _id: fresh.seller, role: 'seller', status: 'active' },
+      { $inc: { activityVersion: 1 } },
+      { session },
+    );
+    if (sellerActivity.modifiedCount !== 1) return existing ?? null;
     const eligibility = await evaluatePayoutEligibility(fresh, session);
     const commissionAmount = fresh.sellerCommissionPaise ?? fresh.platformCommissionPaise;
     const desiredStatus = eligibility.eligible ? 'eligible' : 'blocked';
     const key = `payout-${String(fresh._id)}`;
     if (existing) {
-      if (existing.status === 'failed' || existing.status === 'initiated' || existing.status === 'processing') return existing;
       if (existing.status !== desiredStatus) {
         await Payout.updateOne({ _id: existing._id, status: { $nin: ['paid', 'initiated', 'processing', 'failed'] } }, {
           $set: { status: desiredStatus, failureReason: eligibility.reason ?? undefined },

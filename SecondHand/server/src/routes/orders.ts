@@ -82,6 +82,20 @@ ordersRouter.post('/', ...BUYER, createLimiter, asyncHandler(async (req, res) =>
         SellerProfile.exists({ user: sellerId, status: 'approved' }).session(session),
       ]);
       if (!seller || !approvedProfile) throw Object.assign(new Error('This seller is not currently able to accept orders'), { status: 409 });
+      // These writes serialize order creation with account closure's transactional obligation checks.
+      const buyerActivity = await User.updateOne(
+        { _id: req.authUser!.id, role: { $in: ['buyer', 'seller'] }, status: 'active' },
+        { $inc: { activityVersion: 1 } },
+        { session },
+      );
+      const sellerActivity = await User.updateOne(
+        { _id: sellerId, role: 'seller', status: 'active' },
+        { $inc: { activityVersion: 1 } },
+        { session },
+      );
+      if (buyerActivity.modifiedCount !== 1 || sellerActivity.modifiedCount !== 1) {
+        throw Object.assign(new Error('A buyer or seller account is no longer able to place orders'), { status: 409 });
+      }
       const byId = new Map(products.map((product) => [String(product._id), product]));
       const snapshots = canonical.map((line) => {
         const product = byId.get(line.productId)!;

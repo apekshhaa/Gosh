@@ -7,9 +7,12 @@ const userSchema = new Schema({
   phone: { type: String, trim: true, maxlength: 30 },
   role: { type: String, enum: ['buyer', 'seller', 'admin'], default: 'buyer', required: true },
   emailVerified: { type: Boolean, default: false, required: true },
+  emailVerifiedAt: { type: Date },
   phoneVerified: { type: Boolean, default: false, required: true },
   status: { type: String, enum: ['active', 'suspended', 'closed'], default: 'active', required: true },
+  closedAt: { type: Date },
   sessionVersion: { type: Number, default: 0, required: true, select: false },
+  activityVersion: { type: Number, default: 0, required: true, select: false },
 }, { timestamps: true, versionKey: false });
 
 export type UserDocument = InferSchemaType<typeof userSchema>;

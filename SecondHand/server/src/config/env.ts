@@ -8,6 +8,13 @@ export const envSchema = z.object({
   JWT_SECRET: z.string().min(32, 'JWT_SECRET must contain at least 32 characters'),
   CLIENT_ORIGIN: z.string().url().default('http://localhost:3000'),
   COOKIE_SECURE: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
+  EMAIL_TRANSPORT: z.enum(['console', 'smtp']).default('console'),
+  EMAIL_FROM: z.string().trim().email().optional(),
+  SMTP_HOST: z.string().trim().min(1).optional(),
+  SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(587),
+  SMTP_SECURE: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
+  SMTP_USER: z.string().trim().min(1).optional(),
+  SMTP_PASSWORD: z.string().min(1).optional(),
   SELLER_AGREEMENT_VERSION: z.string().trim().min(1).max(40).default('v1'),
   PAYMENT_PROVIDER: z.enum(['disabled', 'cashfree']).default('disabled'),
   CASHFREE_ENVIRONMENT: z.enum(['sandbox']).optional(),
@@ -22,6 +29,21 @@ export const envSchema = z.object({
   SUPABASE_SERVICE_ROLE_KEY: z.string().trim().min(1).optional(),
   SUPABASE_STORAGE_BUCKET: z.string().trim().regex(/^[a-zA-Z0-9._-]{1,100}$/).default('product-images'),
 }).superRefine((value, context) => {
+  if (value.EMAIL_TRANSPORT === 'smtp') {
+    for (const [key, configured] of [
+      ['EMAIL_FROM', value.EMAIL_FROM],
+      ['SMTP_HOST', value.SMTP_HOST],
+      ['SMTP_USER', value.SMTP_USER],
+      ['SMTP_PASSWORD', value.SMTP_PASSWORD],
+    ] as const) {
+      if (!configured) {
+        context.addIssue({ code: 'custom', path: [key], message: `${key} is required when EMAIL_TRANSPORT=smtp` });
+      }
+    }
+  }
+  if (value.NODE_ENV === 'production' && value.EMAIL_TRANSPORT !== 'smtp') {
+    context.addIssue({ code: 'custom', path: ['EMAIL_TRANSPORT'], message: 'Production requires an explicitly configured SMTP email transport' });
+  }
   if (value.IMAGE_STORAGE_PROVIDER === 'supabase') {
     if (!value.SUPABASE_URL) {
       context.addIssue({ code: 'custom', path: ['SUPABASE_URL'], message: 'SUPABASE_URL is required for Supabase image storage' });

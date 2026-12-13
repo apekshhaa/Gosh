@@ -135,6 +135,8 @@ adminRouter.post('/orders/:id/refund-accounting', ...adminOnly, adminActionLimit
     const order = await Order.findById(id).session(session);
     if (!order) throw Object.assign(new Error('Order not found'), { status: 404 });
     if (input.refundAmountPaise > order.totalPaise) throw Object.assign(new Error('Refund amount exceeds the paid order total'), { status: 409 });
+    const sellerActivity = await User.updateOne({ _id: order.seller }, { $inc: { activityVersion: 1 } }, { session });
+    if (sellerActivity.modifiedCount !== 1) throw Object.assign(new Error('Seller account record is unavailable'), { status: 409 });
     await Order.updateOne(
       { _id: order._id, status: { $ne: 'cancelled' } },
       { $set: { paymentStatus: input.kind === 'partial_refund' ? 'partially_refunded' : 'refunded' } },

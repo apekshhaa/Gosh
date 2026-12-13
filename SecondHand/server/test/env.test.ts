@@ -7,6 +7,13 @@ const productionEnv = {
   JWT_SECRET: 'a-production-secret-that-is-at-least-32-characters',
   CLIENT_ORIGIN: 'https://shop.example.com',
   COOKIE_SECURE: 'true',
+  EMAIL_TRANSPORT: 'smtp',
+  EMAIL_FROM: 'noreply@example.com',
+  SMTP_HOST: 'smtp.example.com',
+  SMTP_PORT: '587',
+  SMTP_SECURE: 'false',
+  SMTP_USER: 'mail-user',
+  SMTP_PASSWORD: 'mail-password',
   IMAGE_STORAGE_PROVIDER: 'supabase',
   SUPABASE_URL: 'https://gosh-project.supabase.co',
   SUPABASE_SERVICE_ROLE_KEY: 'server-only-test-key',
@@ -20,6 +27,11 @@ describe('production environment validation', () => {
     if (!insecure.success) {
       expect(insecure.error.issues.map((issue) => issue.path.join('.'))).toEqual(expect.arrayContaining(['CLIENT_ORIGIN', 'COOKIE_SECURE']));
     }
+  });
+
+  it('requires an explicitly configured SMTP transport in production', () => {
+    expect(envSchema.safeParse({ ...productionEnv, EMAIL_TRANSPORT: 'console' }).success).toBe(false);
+    expect(envSchema.safeParse({ ...productionEnv, SMTP_PASSWORD: undefined }).success).toBe(false);
   });
 
   it('keeps local HTTP origins available outside production', () => {
