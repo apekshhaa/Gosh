@@ -6,6 +6,7 @@ const financialEventSchema = new Schema({
   kind: { type: String, enum: ['payment_captured', 'refund_succeeded', 'settlement_confirmed', 'settlement_reversed'], required: true, immutable: true },
   order: { type: Schema.Types.ObjectId, ref: 'Order', required: true, immutable: true, index: true },
   paymentAttempt: { type: Schema.Types.ObjectId, ref: 'PaymentAttempt', required: true, immutable: true, index: true },
+  payout: { type: Schema.Types.ObjectId, ref: 'Payout', immutable: true, index: true },
   seller: { type: Schema.Types.ObjectId, ref: 'User', required: true, immutable: true, index: true },
   currency: { type: String, enum: ['INR'], required: true, immutable: true },
   amountPaise: { type: Number, required: true, min: 0, validate: Number.isSafeInteger, immutable: true },

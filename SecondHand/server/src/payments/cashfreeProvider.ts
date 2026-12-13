@@ -8,6 +8,7 @@ const CASHFREE_SANDBOX_API = 'https://sandbox.cashfree.com/pg';
 type CashfreeOrderResponse = { order_id: string; order_amount: number; order_currency: string; payment_session_id: string; order_expiry_time?: string };
 type CashfreePaymentResponse = { cf_payment_id: string | number; order_id: string; payment_status: string; payment_amount: number; payment_currency: string; payment_time?: string };
 type CashfreeOrderStateResponse = { order_id: string; order_amount: number; order_currency: string; order_status: ProviderOrderSnapshot['status'] };
+type CashfreeRefundResponse = { cf_refund_id: string | number; cf_payment_id: string | number; order_id: string; refund_id: string; refund_amount: number; refund_currency: string; refund_status: string };
 
 /** Sandbox-only adapter. Live Cashfree endpoints are intentionally unavailable in this application phase. */
 export class CashfreeSandboxProvider implements PaymentProvider {
@@ -22,6 +23,7 @@ export class CashfreeSandboxProvider implements PaymentProvider {
   }
 
   async createPayment(request: ProviderPaymentRequest, idempotencyKey: string): Promise<ProviderPaymentSession> {
+    if (!env.PAYMENTS_ENABLED) throw new Error('Cashfree payment execution is disabled');
     if (!Number.isSafeInteger(request.amountPaise) || request.amountPaise < 100 || request.currency !== 'INR' || request.expiresAt <= new Date()) throw new Error('Invalid Cashfree payment request');
     const body = {
       order_id: request.providerOrderId,
@@ -64,8 +66,40 @@ export class CashfreeSandboxProvider implements PaymentProvider {
     return { providerOrderId, amountPaise, currency: 'INR', status: order.order_status, payments };
   }
 
-  async createRefund(_request: ProviderRefundRequest, _idempotencyKey: string): Promise<ProviderRefund> {
-    throw new Error('Cashfree refunds are disabled until Easy Split refund-share adjustments and reconciliation are configured');
+  async createRefund(request: ProviderRefundRequest, idempotencyKey: string): Promise<ProviderRefund> {
+    if (!env.PAYMENTS_ENABLED) throw new Error('Cashfree refund execution is disabled');
+    if (
+      !request.providerOrderId || !request.providerPaymentId
+      || !/^[a-zA-Z0-9]{3,40}$/.test(request.refundId)
+      || request.reason.length < 3 || request.reason.length > 100
+      || !Number.isSafeInteger(request.amountPaise) || request.amountPaise < 1
+    ) {
+      throw new Error('Invalid Cashfree refund request');
+    }
+    const response = await this.request<CashfreeRefundResponse>(`/orders/${encodeURIComponent(request.providerOrderId)}/refunds`, {
+      method: 'POST',
+      headers: { 'x-idempotency-key': cashfreeIdempotencyUuid(request.providerOrderId, `refund:${idempotencyKey}`) },
+      body: JSON.stringify({
+        refund_amount: Number((request.amountPaise / 100).toFixed(2)),
+        refund_id: request.refundId,
+        refund_note: request.reason,
+      }),
+    });
+    const amountPaise = rupeesToPaise(response.refund_amount);
+    if (
+      response.order_id !== request.providerOrderId
+      || String(response.cf_payment_id) !== request.providerPaymentId
+      || response.refund_id !== request.refundId
+      || response.refund_currency !== 'INR'
+      || amountPaise !== request.amountPaise
+      || response.cf_refund_id === undefined
+    ) {
+      throw new Error('Cashfree refund response did not match the requested order, payment, amount, or currency');
+    }
+    return {
+      providerRefundId: String(response.cf_refund_id),
+      status: mapRefundStatus(response.refund_status),
+    };
   }
 
   private async request<T>(path: string, init: RequestInit): Promise<T> {
@@ -86,6 +120,13 @@ function mapPaymentStatus(value: string): ProviderPayment['status'] {
   if (value === 'PENDING') return 'pending';
   if (value === 'AUTHORIZED') return 'authorized';
   throw new Error('Cashfree returned an unsupported payment status');
+}
+
+function mapRefundStatus(value: string): ProviderRefund['status'] {
+  if (value === 'SUCCESS') return 'succeeded';
+  if (['PENDING', 'PENDING_APPROVAL', 'ONHOLD'].includes(value)) return 'pending';
+  if (['CANCELLED', 'REJECTED'].includes(value)) return 'failed';
+  throw new Error('Cashfree returned an unsupported refund status');
 }
 
 function rupeesToPaise(value: number): number | null {

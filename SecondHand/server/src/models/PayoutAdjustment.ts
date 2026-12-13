@@ -10,8 +10,9 @@ const payoutAdjustmentSchema = new Schema({
   currency: { type: String, enum: ['INR'], required: true, immutable: true, default: 'INR' },
   idempotencyKey: { type: String, required: true, unique: true, immutable: true },
   status: { type: String, enum: ['open', 'resolved'], required: true, default: 'open' },
+  source: { type: String, enum: ['admin', 'cashfree_provider', 'cashfree_webhook'], required: true, default: 'admin', immutable: true },
   reason: { type: String, required: true, trim: true, maxlength: 1000, immutable: true },
-  recordedBy: { type: Schema.Types.ObjectId, ref: 'User', required: true, immutable: true },
+  recordedBy: { type: Schema.Types.ObjectId, ref: 'User', immutable: true },
 }, { timestamps: true, versionKey: false });
 
 payoutAdjustmentSchema.index({ seller: 1, status: 1, createdAt: -1 });

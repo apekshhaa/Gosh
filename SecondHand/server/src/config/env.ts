@@ -16,6 +16,7 @@ export const envSchema = z.object({
   SMTP_USER: z.string().trim().min(1).optional(),
   SMTP_PASSWORD: z.string().min(1).optional(),
   SELLER_AGREEMENT_VERSION: z.string().trim().min(1).max(40).default('v1'),
+  PAYMENTS_ENABLED: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
   PAYMENT_PROVIDER: z.enum(['disabled', 'cashfree']).default('disabled'),
   CASHFREE_ENVIRONMENT: z.enum(['sandbox']).optional(),
   CASHFREE_SANDBOX_ENABLED: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
@@ -64,6 +65,9 @@ export const envSchema = z.object({
     context.addIssue({ code: 'custom', path: ['IMAGE_STORAGE_PROVIDER'], message: 'Production requires configured Supabase image storage; local uploads are not durable' });
   }
   if (value.NODE_ENV === 'production') {
+    if (value.PAYMENTS_ENABLED) {
+      context.addIssue({ code: 'custom', path: ['PAYMENTS_ENABLED'], message: 'Payment execution is not available in production' });
+    }
     if (new URL(value.CLIENT_ORIGIN).protocol !== 'https:') {
       context.addIssue({ code: 'custom', path: ['CLIENT_ORIGIN'], message: 'CLIENT_ORIGIN must use HTTPS in production' });
     }

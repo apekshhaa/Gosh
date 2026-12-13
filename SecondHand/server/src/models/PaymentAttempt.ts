@@ -11,6 +11,7 @@ const paymentAttemptSchema = new Schema({
   providerPaymentId: { type: String, index: true },
   paymentSessionId: { type: String, select: false },
   status: { type: String, enum: ['pending', 'authorized', 'paid', 'failed', 'expired', 'refunded', 'partially_refunded'], default: 'pending', required: true },
+  refundCommittedPaise: { type: Number, required: true, min: 0, default: 0, validate: Number.isSafeInteger },
   failureCode: { type: String, maxlength: 120 },
   expiresAt: { type: Date, required: true, index: true },
   completedAt: { type: Date },

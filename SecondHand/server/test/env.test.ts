@@ -34,6 +34,13 @@ describe('production environment validation', () => {
     expect(envSchema.safeParse({ ...productionEnv, SMTP_PASSWORD: undefined }).success).toBe(false);
   });
 
+  it('keeps payment execution disabled in production', () => {
+    expect(envSchema.safeParse({ ...productionEnv, PAYMENTS_ENABLED: 'false' }).success).toBe(true);
+    const enabled = envSchema.safeParse({ ...productionEnv, PAYMENTS_ENABLED: 'true' });
+    expect(enabled.success).toBe(false);
+    if (!enabled.success) expect(enabled.error.issues.map((issue) => issue.path.join('.'))).toContain('PAYMENTS_ENABLED');
+  });
+
   it('keeps local HTTP origins available outside production', () => {
     expect(envSchema.safeParse({ ...productionEnv, NODE_ENV: 'development', CLIENT_ORIGIN: 'http://localhost:3000', COOKIE_SECURE: 'false' }).success).toBe(true);
   });

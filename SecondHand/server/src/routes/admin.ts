@@ -17,6 +17,12 @@ import { ensurePayoutRecord, disabledPayoutResult } from '../payouts/ledger.js';
 import { PayoutAdjustment } from '../models/PayoutAdjustment.js';
 import { inTransaction } from '../orders/inventory.js';
 import { BuyerDeliveryAcknowledgement } from '../models/BuyerDeliveryAcknowledgement.js';
+import { RefundAttempt } from '../models/RefundAttempt.js';
+import { env } from '../config/env.js';
+import { CashfreeSandboxProvider } from '../payments/cashfreeProvider.js';
+import { paymentProviderUnavailable } from '../payments/provider.js';
+import crypto from 'node:crypto';
+import { applyRefundOutcome } from './payments.js';
 
 export const adminRouter = Router();
 const adminOnly = [requireAuth, requireRole('admin')];
@@ -37,6 +43,7 @@ const suspensionSchema = z.object({ reason: z.string().trim().min(5).max(1000) }
 const deliveryVerifySchema = z.object({ trackingReference: z.string().trim().min(3).max(200), evidence: z.string().trim().min(5).max(1000), reason: z.string().trim().min(5).max(1000) }).strict();
 const disputeSchema = z.object({ status: z.enum(['open', 'resolved']), reason: z.string().trim().min(5).max(1000) }).strict();
 const refundSchema = z.object({ kind: z.enum(['refund', 'partial_refund']), refundAmountPaise: z.number().int().safe().min(0).max(1_000_000_000), reason: z.string().trim().min(5).max(1000) }).strict();
+const providerRefundSchema = z.object({ amountPaise: z.number().int().safe().min(1).max(1_000_000_000), reason: z.string().trim().min(5).max(100) }).strict();
 
 adminRouter.get('/overview', ...adminOnly, asyncHandler(async (_req, res) => {
   const [users, sellers, products, orders, pendingApplications, pendingProducts, unpaidOrders, paymentAttempts, finance] = await Promise.all([
@@ -175,6 +182,102 @@ adminRouter.post('/orders/:id/refund-accounting', ...adminOnly, adminActionLimit
   res.json({ order: result.order, payout: result.payout, adjustment: result.adjustment, provider: 'disabled', note: 'Accounting-only refund record; no provider refund or payout recovery was executed.' });
 }));
 
+adminRouter.post('/orders/:id/refunds', ...adminOnly, adminActionLimiter, asyncHandler(async (req, res) => {
+  if (paymentProviderUnavailable()) {
+    res.status(503).json({ error: 'Cashfree sandbox refund execution is disabled until explicitly enabled and fully configured' });
+    return;
+  }
+  const id = z.string().regex(/^[a-f\d]{24}$/i).parse(req.params.id);
+  const input = providerRefundSchema.parse(req.body);
+  const idempotencyKey = req.get('Idempotency-Key');
+  if (!idempotencyKey || idempotencyKey.length < 8 || idempotencyKey.length > 128 || !/^[\w.-]+$/.test(idempotencyKey)) {
+    res.status(400).json({ error: 'A valid Idempotency-Key header is required' });
+    return;
+  }
+  const requestHash = crypto.createHash('sha256').update(JSON.stringify([id, input.amountPaise, input.reason])).digest('hex');
+  const refundAttempt = await inTransaction(async (session) => {
+    const sameKey = await RefundAttempt.findOne({ idempotencyKey }).session(session);
+    if (sameKey) {
+      if (sameKey.requestHash !== requestHash || String(sameKey.order) !== id) {
+        throw Object.assign(new Error('Idempotency-Key was already used for a different refund request'), { status: 409 });
+      }
+      return sameKey;
+    }
+    const order = await Order.findById(id).session(session);
+    if (!order) throw Object.assign(new Error('Order not found'), { status: 404 });
+    if (!['paid', 'partially_refunded'].includes(order.paymentStatus)) {
+      throw Object.assign(new Error('Only paid orders with a refundable balance can be refunded'), { status: 409 });
+    }
+    const attempt = await PaymentAttempt.findOne({
+      order: order._id,
+      provider: 'cashfree',
+      status: { $in: ['paid', 'partially_refunded'] },
+      providerPaymentId: { $exists: true },
+    }).sort({ completedAt: -1 }).session(session);
+    if (!attempt || attempt.amountPaise !== order.totalPaise || !attempt.providerPaymentId) {
+      throw Object.assign(new Error('A matching confirmed Cashfree payment was not found'), { status: 409 });
+    }
+    const reservation = await PaymentAttempt.updateOne({
+      _id: attempt._id,
+      $expr: { $lte: [{ $add: [{ $ifNull: ['$refundCommittedPaise', 0] }, input.amountPaise] }, '$amountPaise'] },
+    }, { $inc: { refundCommittedPaise: input.amountPaise } }, { session });
+    if (reservation.modifiedCount !== 1) {
+      throw Object.assign(new Error('Refund amount exceeds the remaining refundable order balance'), { status: 409 });
+    }
+    const refundId = `GSHRF${crypto.createHash('sha256').update(`${order.id}:${idempotencyKey}`).digest('hex').slice(0, 24).toUpperCase()}`;
+    const [created] = await RefundAttempt.create([{
+      order: order._id,
+      attempt: attempt._id,
+      provider: 'cashfree',
+      idempotencyKey,
+      requestHash,
+      refundId,
+      providerPaymentId: attempt.providerPaymentId,
+      amountPaise: input.amountPaise,
+      reason: input.reason,
+      status: 'requested',
+    }], { session });
+    return created!;
+  });
+  if (refundAttempt.status === 'failed') {
+    res.status(409).json({ error: 'This refund request has already failed; use a new Idempotency-Key to retry' });
+    return;
+  }
+  if (refundAttempt.status === 'succeeded') {
+    res.json({ refund: refundAttempt, replayed: true });
+    return;
+  }
+  const paymentAttempt = await PaymentAttempt.findById(refundAttempt.attempt);
+  if (!paymentAttempt?.providerPaymentId) throw Object.assign(new Error('Confirmed payment reference is unavailable'), { status: 409 });
+  let providerRefund;
+  try {
+    providerRefund = await new CashfreeSandboxProvider().createRefund({
+      providerOrderId: paymentAttempt.providerOrderId,
+      providerPaymentId: paymentAttempt.providerPaymentId,
+      refundId: refundAttempt.refundId,
+      amountPaise: refundAttempt.amountPaise,
+      reason: refundAttempt.reason,
+    }, refundAttempt.idempotencyKey);
+  } catch (error) {
+    console.error(JSON.stringify({ event: 'cashfree_refund_creation_unconfirmed', refundAttemptId: refundAttempt.id, errorType: error instanceof Error ? error.name : 'unknown' }));
+    res.status(503).json({ error: 'Refund status is not confirmed; retry with the same Idempotency-Key' });
+    return;
+  }
+  await applyRefundOutcome({
+    refundId: refundAttempt.refundId,
+    providerRefundId: providerRefund.providerRefundId,
+    providerOrderId: paymentAttempt.providerOrderId,
+    providerPaymentId: paymentAttempt.providerPaymentId,
+    amountPaise: refundAttempt.amountPaise,
+    status: providerRefund.status,
+    eventId: `cashfree-refund-api:${providerRefund.providerRefundId}:${providerRefund.status}`,
+    occurredAt: new Date(),
+    source: 'api',
+  });
+  const updatedRefund = await RefundAttempt.findById(refundAttempt._id);
+  res.json({ refund: updatedRefund, replayed: false, provider: 'cashfree_sandbox' });
+}));
+
 adminRouter.post('/payouts/:id/retry', ...adminOnly, adminActionLimiter, asyncHandler(async (req, res) => {
   emptyBodySchema.parse(req.body ?? {});
   const id = z.string().regex(/^[a-f\d]{24}$/i).parse(req.params.id);
@@ -206,7 +309,7 @@ adminRouter.get('/payments', ...adminOnly, asyncHandler(async (req, res) => {
     PaymentAttempt.find().select('_id order buyer provider amountPaise currency status expiresAt completedAt createdAt').sort({ createdAt: -1 }).skip((query.page - 1) * query.limit).limit(query.limit).populate('buyer', 'name email').lean(),
     PaymentAttempt.countDocuments(),
   ]);
-  res.json({ attempts, page: query.page, limit: query.limit, total, provider: 'cashfree', enabled: false });
+  res.json({ attempts, page: query.page, limit: query.limit, total, provider: 'cashfree', enabled: env.PAYMENTS_ENABLED && !paymentProviderUnavailable() });
 }));
 
 adminRouter.get('/finance/reconciliation', ...adminOnly, asyncHandler(async (req, res) => {
@@ -220,7 +323,7 @@ adminRouter.get('/finance/reconciliation', ...adminOnly, asyncHandler(async (req
     FinancialEvent.countDocuments(match),
     FinancialEvent.aggregate([{ $match: match }, { $group: { _id: '$kind', count: { $sum: 1 }, amountPaise: { $sum: '$amountPaise' }, sellerCommissionPaise: { $sum: { $ifNull: ['$sellerCommissionPaise', '$platformCommissionPaise'] } }, buyerMarketplaceFeePaise: { $sum: '$buyerMarketplaceFeePaise' }, platformCommissionPaise: { $sum: '$platformCommissionPaise' }, sellerSharePaise: { $sum: '$sellerSharePaise' } } }, { $sort: { _id: 1 } }]),
   ]);
-  res.json({ from, to, page: query.page, limit: query.limit, total, events, totalsByKind: groups, note: 'Settlement totals include only provider-confirmed settlement events; this application does not yet ingest Cashfree Easy Split settlements.' });
+  res.json({ from, to, page: query.page, limit: query.limit, total, events, totalsByKind: groups, note: 'Settlement events are reconciled to captured orders; seller payout records remain accounting-only until payout execution is separately enabled.' });
 }));
 
 adminRouter.get('/sellers', ...adminOnly, asyncHandler(async (req, res) => {
