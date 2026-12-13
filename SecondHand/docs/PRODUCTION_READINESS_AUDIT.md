@@ -19,7 +19,7 @@ Repository evidence does not reveal the values configured in Vercel, Render, Mon
 
 ### High
 
-- **Payment/refund/settlement operations are incomplete.** Payment code is sandbox-only and gated; provider refund execution and settlement-event ingestion are absent. Admin refund accounting is an internal record, not a money movement. Do not accept live orders on the assumption that refunds or seller settlement can be completed through the application.
+- **Payment/refund/settlement operations are not production-ready.** Payment and refund requests are sandbox-only and gated by `PAYMENTS_ENABLED=false`; signed refund events and transaction-wise settlement events reconcile to captured orders. Easy Split vendor setup/split adjustments and real seller payout execution remain absent. Admin refund accounting remains an internal record, not a money movement. Do not accept live orders on the assumption that refunds or seller settlement can be completed through the application.
 - **Seller payouts are disabled.** The payout ledger and eligibility logic are accounting records only. No real payout adapter is wired. A recorded payout state must not be represented as a completed transfer unless a future trusted provider confirmation supports it.
 - **Account recovery and verification are absent.** Registration does not verify email/phone; password reset and self-service account deletion are not implemented. Admin credential updates, seller role changes, suspension, and reinstatement invalidate sessions. User-wide privacy/retention lifecycle remains incomplete; requirements are documented in [ACCOUNT_LIFECYCLE_REQUIREMENTS.md](ACCOUNT_LIFECYCLE_REQUIREMENTS.md).
 - **Rate limits are per process.** Auth, seller, listing, and admin limiters use the default in-memory store. Multiple API instances do not share counters, and proxy/client-IP behavior must be verified for the actual Render topology. Do not treat these limits as durable brute-force protection at scale.
@@ -61,8 +61,8 @@ Repository evidence does not reveal the values configured in Vercel, Render, Mon
 
 - New orders snapshot a 500 basis-point seller commission, seller net equal to 95% of the eligible discounted merchandise subtotal, and zero buyer marketplace fee. Shipping and taxes are outside the commission basis.
 - Historical order commission fields are immutable schema snapshots and are not rewritten by current order calculations. Tests include historical commission cases, but database-wide production history was not inspected.
-- `.env.example` sets `PAYMENT_PROVIDER=disabled`; payout routes report disabled and the production payout provider is not wired. Keep these disabled. The Cashfree adapter contains sandbox-only endpoints, so do not enable sandbox settings in production as a shortcut to live payments.
-- Admin refund-accounting records do not call a refund provider. Post-payout recovery obligations are accounting-only; no provider recovery is performed. Manual refund and payout recovery procedures are required until provider flows and reconciliation are implemented and verified.
+- `.env.example` sets `PAYMENTS_ENABLED=false` and `PAYMENT_PROVIDER=disabled`; production environment validation rejects payment execution. The Cashfree adapter contains sandbox-only endpoints, so do not enable sandbox settings in production as a shortcut to live payments. Payout routes remain disabled and no real payout adapter is wired.
+- The separate admin refund-accounting endpoint does not call a refund provider. Sandbox refund confirmations can create post-payout recovery obligations in the accounting ledger, but no provider payout recovery is performed. Manual refund and payout recovery procedures remain necessary.
 
 ## Checks run
 
@@ -84,13 +84,13 @@ Repository evidence does not reveal the values configured in Vercel, Render, Mon
 4. Add logs/metrics/alerts for API readiness, database disconnects, worker failures and backlog, payment webhook failures, and inventory reservations. Review provider cost and retention before turning on paid monitoring. Verify proxy IP handling and consider a shared rate-limit store if the deployment has multiple instances.
 5. Complete email verification, password reset, account deletion/retention, seller identity/KYC and admin audit requirements with professional privacy/legal/security review. No legal compliance claim is made here.
 6. Verify the seller/admin multi-document transactions on the dedicated Atlas test cluster; expand lifecycle tests for approval/rejection transaction rollback and concurrent admin actions.
-7. Finish sandbox payment/refund/settlement verification and reconciliation. Keep provider disabled until merchant approval, operational recovery, and explicit release controls exist. Payouts must remain disabled until trusted settlement confirmation and recovery procedures exist.
+7. Finish sandbox payment/refund/transaction-wise settlement verification and reconciliation, and implement/verify Easy Split vendor accounting before production. Keep provider disabled until merchant approval, operational recovery, and explicit release controls exist. Payouts must remain disabled until a separately reviewed payout adapter and recovery procedures exist.
 8. Run dependency vulnerability review against current advisories, perform a threat model and production smoke test, and verify deployment rollback and backup restoration.
 
 ## Prioritized roadmap
 
 1. Deployment and data safety: confirm production replica set, index preflight, backups/restore, dashboard configuration, and readiness/recovery monitoring.
 2. Account security and privacy: transactional seller-state changes, verified contact and reset flows, deletion/retention policy, admin audit trail, and professional review.
-3. Financial operations: sandbox-complete payment lifecycle, refunds, settlement ingestion, idempotent reconciliation, support procedures; continue to keep production payments and payouts disabled until validated.
+3. Financial operations: finish sandbox validation of payment/refund/settlement reconciliation, Easy Split vendor refunds and settlement workflows, and support procedures; continue to keep production payments and payouts disabled until validated.
 4. Production storage and observability: durable image storage, malware/content policy, centralized telemetry and alerts with cost approval.
 5. Performance and release quality: reduce main chunk size, automate dependency review, migrations, smoke tests, and rollback checks.

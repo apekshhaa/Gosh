@@ -24,6 +24,10 @@ Provider fees are borne by the platform in this proposed accounting policy unles
 
 Create a Cashfree merchant sandbox account and credentials, enable Easy Split using Cashfree's sandbox simulation API, provision sample vendor records, and use the sandbox PG endpoint and Cashfree.js `mode: "sandbox"`. Configure an HTTPS-reachable sandbox webhook URL and the Cashfree webhook secret. Exercise failed, pending, late-success, duplicate, refund and split-settlement events; confirm the final payment through Cashfree's server API and reconcile provider reports. Sandbox APIs and test vendor samples do not imply live merchant or Easy Split approval.
 
+## Current backend boundary
+
+The backend's Cashfree adapter uses sandbox endpoints only. Payment/refund requests require `PAYMENTS_ENABLED=true` plus explicit sandbox configuration; the default is false and production environment validation rejects enabling it. Signed refund webhooks are reconciled idempotently, and transaction-wise settlement events are matched to captured payment, order, and any existing payout-ledger record. These settlement records do not mark a seller payout as transferred. Easy Split vendor onboarding, vendor split/refund adjustments, and real seller payout execution are still not implemented; no live payment or paid provider call is enabled by this work.
+
 ## Sources
 
 - [Cashfree Easy Split overview and sandbox simulation APIs](https://www.cashfree.com/docs/api-reference/payments/latest/split/easy-split-overview)
