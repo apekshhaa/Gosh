@@ -17,6 +17,7 @@ const LoginView = React.lazy(() => import('./components/LoginView'));
 const RegisterView = React.lazy(() => import('./components/RegisterView'));
 const ForgotPasswordView = React.lazy(() => import('./components/ForgotPasswordView'));
 const ResetPasswordView = React.lazy(() => import('./components/ResetPasswordView'));
+const VerifyEmailView = React.lazy(() => import('./components/VerifyEmailView'));
 const BuyerAccountView = React.lazy(() => import('./components/BuyerAccountView'));
 import { getPublicProduct, getPublicProducts } from './api/products';
 import { ApiError, apiRequest } from './api/client';
@@ -47,6 +48,7 @@ function routeFromLocation(): Route {
   if (path === '/register') return { view: 'register' };
   if (path === '/forgot-password') return { view: 'forgot-password' };
   if (path === '/reset-password') return { view: 'reset-password' };
+  if (path === '/verify-email') return { view: 'verify-email' };
   if (path === '/account') return { view: 'account' };
   if (path === '/orders') return { view: 'orders' };
   const orderMatch = path.match(ORDER_PATH);
@@ -77,7 +79,7 @@ function routePath(view: ViewState, product: Product | null, query: string, cate
     return params.size ? `/shop?${params.toString()}` : '/shop';
   }
   const paths: Partial<Record<ViewState, string>> = {
-    home: '/', womens: '/women', wishlist: '/wishlist', cart: '/cart', checkout: '/checkout', about: '/about', seller: '/seller', orders: '/orders', admin: '/admin', login: '/login', register: '/register', 'forgot-password': '/forgot-password', 'reset-password': '/reset-password', account: '/account'
+    home: '/', womens: '/women', wishlist: '/wishlist', cart: '/cart', checkout: '/checkout', about: '/about', seller: '/seller', orders: '/orders', admin: '/admin', login: '/login', register: '/register', 'forgot-password': '/forgot-password', 'reset-password': '/reset-password', 'verify-email': '/verify-email', account: '/account'
   };
   return paths[view] || '/';
 }
@@ -279,6 +281,8 @@ export default function App() {
             ? 'Forgot password'
             : currentView === 'reset-password'
               ? 'Reset password'
+              : currentView === 'verify-email'
+                ? 'Verify email'
               : currentView;
     document.title = `${name.charAt(0).toUpperCase()}${name.slice(1)} | GOSH`;
     const description = currentView === 'detail' && selectedProduct
@@ -401,7 +405,8 @@ export default function App() {
               {currentView === 'register' && <RegisterView setView={setView} onRegisterSuccess={setAuthUser} />}
               {currentView === 'forgot-password' && <ForgotPasswordView setView={setView} />}
               {currentView === 'reset-password' && <ResetPasswordView setView={setView} />}
-              {currentView === 'account' && <BuyerAccountView user={authUser} loading={authLoading} setView={setView} onLogout={() => { void signOut(); }} />}
+              {currentView === 'verify-email' && <VerifyEmailView setView={setView} onVerified={setAuthUser} />}
+              {currentView === 'account' && <BuyerAccountView user={authUser} loading={authLoading} setView={setView} onLogout={() => { void signOut(); }} onAccountClosed={(message) => { setAuthUser(null); setNotice(message); setView('login'); }} />}
               {currentView === 'about' && <AboutView setView={setView} />}
               {currentView === 'seller' && <SellerStudioView setView={setView} onSessionChange={setAuthUser} />}
               {currentView === 'seller-storefront' && <SellerStorefrontView slug={sellerSlug} products={catalogProducts} dataState={apiState} onRetry={() => setRetryProducts((value) => value + 1)} setView={setView} setSelectedProduct={setSelectedProduct} wishlist={wishlist} onToggleWishlist={toggleWishlist} />}

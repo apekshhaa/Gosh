@@ -23,7 +23,7 @@ type ClosureFeedback =
   | { kind: 'unavailable'; message: string }
   | { kind: 'closed'; message: string };
 
-export default function BuyerAccountView({ user, loading, setView, onLogout }: { user: AuthUser | null; loading: boolean; setView: (view: ViewState) => void; onLogout: () => void }) {
+export default function BuyerAccountView({ user, loading, setView, onLogout, onAccountClosed }: { user: AuthUser | null; loading: boolean; setView: (view: ViewState) => void; onLogout: () => void; onAccountClosed: (message: string) => void }) {
   const [resendBusy, setResendBusy] = useState(false);
   const [resendCooldown, setResendCooldown] = useState(0);
   const [verificationFeedback, setVerificationFeedback] = useState<VerificationFeedback>({ kind: 'idle' });
@@ -111,6 +111,7 @@ export default function BuyerAccountView({ user, loading, setView, onLogout }: {
       const result = await requestAccountClosure(closurePhrase);
       if (result.status === 'closed') {
         setClosureFeedback({ kind: 'closed', message: result.message });
+        onAccountClosed(result.message);
       } else if (result.status === 'restricted') {
         setClosureFeedback({ kind: 'restricted', message: result.message, blockers: result.blockers });
       } else if (result.status === 'unavailable') {

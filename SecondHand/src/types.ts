@@ -51,4 +51,4 @@ export interface Filters {
   searchQuery: string;
 }
 
-export type ViewState = 'home' | 'shop' | 'womens' | 'steals' | 'new' | 'wishlist' | 'cart' | 'detail' | 'checkout' | 'account' | 'login' | 'register' | 'forgot-password' | 'reset-password' | 'about' | 'seller' | 'seller-storefront' | 'admin' | 'orders' | 'tracking' | 'faq' | 'contact' | 'shipping' | 'returns' | 'privacy';
+export type ViewState = 'home' | 'shop' | 'womens' | 'steals' | 'new' | 'wishlist' | 'cart' | 'detail' | 'checkout' | 'account' | 'login' | 'register' | 'forgot-password' | 'reset-password' | 'verify-email' | 'about' | 'seller' | 'seller-storefront' | 'admin' | 'orders' | 'tracking' | 'faq' | 'contact' | 'shipping' | 'returns' | 'privacy';

@@ -1,4 +1,5 @@
 import type { AuthUser } from '../types';
+import { ApiError, apiRequest } from './client';
 
 export const PASSWORD_MIN_LENGTH = 10;
 export const PASSWORD_MAX_LENGTH = 128;
@@ -66,26 +67,23 @@ export function readResetTokenFromSearch(search: string): { token: string; malfo
   return { token: trimmed, malformed: false };
 }
 
-/**
- * Isolated unavailable-state handler for forgot-password requests.
- * Per ACCOUNT_LIFECYCLE_REQUIREMENTS.md, password reset tokens and email delivery are not yet implemented in the backend.
- * Never invents an API endpoint or simulates email delivery.
- */
 export async function requestPasswordReset(email: string): Promise<PasswordResetRequestResult> {
   const emailError = validateEmailAddress(email);
   if (emailError) return { status: 'error', message: emailError };
 
-  return {
-    status: 'unavailable',
-    message:
-      'Password reset is currently unavailable because an email delivery provider and backend recovery endpoint have not been enabled yet. Your request was not sent, and no account status was disclosed. Contact GOSH support if you need manual recovery assistance.',
-  };
+  try {
+    return await apiRequest<PasswordResetRequestResult>('/auth/forgot-password', {
+      method: 'POST',
+      body: JSON.stringify({ email: email.trim() }),
+    });
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) {
+      return { status: 'unavailable', message: 'Password recovery is not available right now.' };
+    }
+    return { status: 'error', message: error instanceof Error ? error.message : 'Password reset could not be requested right now.' };
+  }
 }
 
-/**
- * Isolated unavailable-state handler for password reset confirmation.
- * Preserves existing password validation while refusing to simulate token verification or password changes.
- */
 export async function confirmPasswordReset(token: string, newPassword: string): Promise<PasswordResetConfirmResult> {
   if (!token.trim()) {
     return { status: 'invalid_token', message: 'Reset token is missing or invalid.' };
@@ -93,23 +91,46 @@ export async function confirmPasswordReset(token: string, newPassword: string): 
   const passwordError = validatePasswordPolicy(newPassword);
   if (passwordError) return { status: 'error', message: passwordError };
 
-  return {
-    status: 'unavailable',
-    message:
-      'Password reset confirmation is unavailable because the backend recovery verification endpoint is not implemented yet. Your password has not been changed.',
-  };
+  try {
+    return await apiRequest<PasswordResetConfirmResult>('/auth/reset-password', {
+      method: 'POST',
+      body: JSON.stringify({ token, password: newPassword }),
+    });
+  } catch (error) {
+    if (!(error instanceof ApiError)) {
+      return { status: 'unavailable', message: 'Password recovery is not available right now.' };
+    }
+    if (error.status === 410) return { status: 'expired_token', message: error.message };
+    if (error.status === 400) return { status: 'invalid_token', message: error.message };
+    if (error.status === 404) return { status: 'unavailable', message: 'Password recovery is not available right now.' };
+    return { status: 'error', message: error.message };
+  }
 }
 
-/**
- * Isolated unavailable-state handler for resending verification email.
- * Never fakes verification success or mutates emailVerified locally.
- */
 export async function resendVerificationEmail(): Promise<EmailVerificationResendResult> {
-  return {
-    status: 'unavailable',
-    message:
-      'Verification email delivery is currently unavailable because no email provider or verification endpoint is configured on the backend yet. Your email remains unverified.',
-  };
+  try {
+    return await apiRequest<EmailVerificationResendResult>('/auth/resend-verification', { method: 'POST', body: '{}' });
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 429) {
+      const retryAfterSeconds = Number(error.body?.retryAfterSeconds);
+      return {
+        status: 'rate_limited',
+        message: error.message,
+        retryAfterSeconds: Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0 ? retryAfterSeconds : VERIFICATION_RESEND_COOLDOWN_SECONDS,
+      };
+    }
+    if (error instanceof ApiError && error.status === 404) {
+      return { status: 'unavailable', message: 'Verification delivery is not available right now.' };
+    }
+    return { status: 'error', message: error instanceof Error ? error.message : 'Verification email could not be requested right now.' };
+  }
+}
+
+export async function confirmEmailVerification(token: string): Promise<{ user: AuthUser }> {
+  return apiRequest<{ user: AuthUser }>('/auth/verify-email', {
+    method: 'POST',
+    body: JSON.stringify({ token }),
+  });
 }
 
 export type ClosureEligibilityPresentation = {
@@ -139,14 +160,10 @@ export function describeAccountClosureEligibility(user: AuthUser): ClosureEligib
   return {
     state: 'eligible_pending_backend',
     summary:
-      'Final closure eligibility is verified by the backend (checking active orders, seller listings, pending payouts, and open refunds or disputes). Self-service closure is currently awaiting backend endpoint integration.',
+      'The backend checks active orders, seller listings, pending payouts, and open refunds or disputes before closing the account.',
   };
 }
 
-/**
- * Isolated unavailable-state handler for account closure.
- * Never clears the session, deletes local data, or redirects as though closure succeeded.
- */
 export async function requestAccountClosure(confirmationPhrase: string): Promise<AccountClosureResult> {
   if (confirmationPhrase.trim() !== ACCOUNT_CLOSURE_PHRASE) {
     return {
@@ -155,9 +172,22 @@ export async function requestAccountClosure(confirmationPhrase: string): Promise
     };
   }
 
-  return {
-    status: 'unavailable',
-    message:
-      'Self-service account closure is currently unavailable because the backend closure endpoint and retention workflow are not yet enabled. Your session remains active and your account was not closed.',
-  };
+  try {
+    return await apiRequest<AccountClosureResult>('/auth/me', {
+      method: 'DELETE',
+      body: JSON.stringify({ confirmationPhrase: confirmationPhrase.trim() }),
+    });
+  } catch (error) {
+    if (!(error instanceof ApiError)) {
+      return { status: 'unavailable', message: 'Account closure could not be completed right now.' };
+    }
+    if (error.status === 409 || error.status === 403) {
+      const blockers = Array.isArray(error.body?.blockers)
+        ? error.body.blockers.filter((blocker): blocker is string => typeof blocker === 'string')
+        : undefined;
+      return { status: 'restricted', message: error.message, ...(blockers?.length ? { blockers } : {}) };
+    }
+    if (error.status === 404) return { status: 'unavailable', message: 'Account closure is not available right now.' };
+    return { status: 'error', message: error.message };
+  }
 }
