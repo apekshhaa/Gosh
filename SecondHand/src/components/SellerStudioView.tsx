@@ -1,14 +1,18 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, apiRequest } from '../api/client';
 import { resolveProductImageUrl } from '../api/products';
 import type { ViewState } from '../types';
 import ProductImage from './ProductImage';
+import SellerOrdersSection, { type SellerOrder, type SellerPayout } from './SellerOrdersSection';
+import { formatPayoutFailureReason, formatPayoutStatus } from '../utils/orders';
+
+const ALLOWED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const MIN_IMAGE_BYTES = 16;
 
 type Account = { id: string; name: string; email: string; role: 'buyer' | 'seller' | 'admin' };
 type SellerApplication = { status: 'pending' | 'approved' | 'rejected' | 'suspended'; rejectionReason?: string };
 type Listing = { _id: string; title: string; description: string; category: string; subcategory: string; brand?: string; size: string; condition: string; pricePaise: number; inventory: number; imageUrls: string[]; status: string; rejectionReason?: string };
-type SellerOrder = { _id: string; orderNumber: string; status: string; paymentStatus: string; itemSubtotalPaise: number; discountsPaise: number; totalPaise: number; commissionRateBps: number; commissionBasisPaise: number; sellerCommissionPaise?: number; platformCommissionPaise: number; buyerMarketplaceFeePaise?: number; sellerSharePaise: number; disputeStatus?: string; items: Array<{ title: string; quantity: number }> };
-type SellerPayout = { _id: string; status: string; productSubtotalPaise: number; commissionRateBps: number; commissionAmountPaise: number; sellerNetPaise: number; providerName: string; providerReference?: string; failureReason?: string };
 
 export default function SellerStudioView({ setView, onSessionChange }: { setView: (view: ViewState) => void; onSessionChange?: (account: Account | null) => void }) {
   const [account, setAccount] = useState<Account | null>(null);
@@ -16,7 +20,7 @@ export default function SellerStudioView({ setView, onSessionChange }: { setView
   const [listings, setListings] = useState<Listing[]>([]);
   const [orders, setOrders] = useState<SellerOrder[]>([]);
   const [payouts, setPayouts] = useState<SellerPayout[]>([]);
-  const [shipmentForm, setShipmentForm] = useState({ orderId: '', courierName: '', trackingId: '', shippedAt: '' });
+  const [payoutProviderEnabled, setPayoutProviderEnabled] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
@@ -27,7 +31,27 @@ export default function SellerStudioView({ setView, onSessionChange }: { setView
   const [name, setName] = useState('');
   const [form, setForm] = useState({ title: '', description: '', category: 'womens', subcategory: 'tops', brand: '', size: 'M', condition: 'excellent', price: '', inventory: '1', image: null as File | null });
   const [editId, setEditId] = useState('');
+  const [localPreviewUrl, setLocalPreviewUrl] = useState('');
+  const [imageError, setImageError] = useState('');
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const [applicationForm, setApplicationForm] = useState({ displayName: '', legalName: '', line1: '', city: '', state: '', postalCode: '', country: 'IN', agreementAccepted: false });
+
+  useEffect(() => {
+    if (!form.image) {
+      setLocalPreviewUrl('');
+      return;
+    }
+    const objectUrl = URL.createObjectURL(form.image);
+    setLocalPreviewUrl(objectUrl);
+    return () => {
+      URL.revokeObjectURL(objectUrl);
+    };
+  }, [form.image]);
+
+  const editingListing = useMemo(
+    () => (editId ? listings.find((listing) => listing._id === editId) || null : null),
+    [editId, listings],
+  );
 
   const loadAccount = useCallback(async () => {
     setLoading(true); setError('');
@@ -42,20 +66,59 @@ export default function SellerStudioView({ setView, onSessionChange }: { setView
         setApplication(null);
       }
       if (result.user.role === 'seller') {
-        const [own, sellerOrders, payoutLedger] = await Promise.all([apiRequest<{ products: Listing[] }>('/seller/products?limit=100'), apiRequest<{ orders: SellerOrder[] }>('/orders/seller?limit=100'), apiRequest<{ payouts: SellerPayout[] }>('/orders/seller/payouts')]);
+        const [own, sellerOrders, payoutLedger] = await Promise.all([
+          apiRequest<{ products: Listing[] }>('/seller/products?limit=100'),
+          apiRequest<{ orders: SellerOrder[] }>('/orders/seller?limit=100'),
+          apiRequest<{ payouts: SellerPayout[]; enabled?: boolean }>('/orders/seller/payouts'),
+        ]);
         setListings(own.products);
         setOrders(sellerOrders.orders);
         setPayouts(payoutLedger.payouts);
-      } else { setListings([]); setOrders([]); setPayouts([]); }
+        setPayoutProviderEnabled(Boolean(payoutLedger.enabled));
+      } else { setListings([]); setOrders([]); setPayouts([]); setPayoutProviderEnabled(false); }
       return true;
     } catch (cause) {
-      if (cause instanceof ApiError && cause.status === 401) { setAccount(null); setApplication(null); setListings([]); setOrders([]); setPayouts([]); }
+      if (cause instanceof ApiError && cause.status === 401) { setAccount(null); setApplication(null); setListings([]); setOrders([]); setPayouts([]); setPayoutProviderEnabled(false); }
       else setError(cause instanceof Error ? cause.message : 'Seller information could not be loaded.');
       return false;
     } finally { setLoading(false); }
   }, []);
 
   useEffect(() => { void loadAccount(); }, [loadAccount]);
+
+  const clearSelectedFile = () => {
+    setForm((current) => ({ ...current, image: null }));
+    setImageError('');
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  const handleFileChange = (file: File | null) => {
+    setImageError('');
+    if (!file) {
+      setForm((current) => ({ ...current, image: null }));
+      return;
+    }
+    if (!ALLOWED_IMAGE_TYPES.has(file.type)) {
+      setImageError('Image must be a JPEG, PNG, or WebP file.');
+      setForm((current) => ({ ...current, image: null }));
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      return;
+    }
+    if (file.size < MIN_IMAGE_BYTES || file.size > MAX_IMAGE_BYTES) {
+      setImageError('Image must be between 16 bytes and 5 MB.');
+      setForm((current) => ({ ...current, image: null }));
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      return;
+    }
+    setForm((current) => ({ ...current, image: file }));
+  };
+
+  const resetListingForm = () => {
+    setEditId('');
+    setImageError('');
+    setForm({ title: '', description: '', category: 'womens', subcategory: 'tops', brand: '', size: 'M', condition: 'excellent', price: '', inventory: '1', image: null });
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
 
   const signInOrRegister = async (event: React.FormEvent) => {
     event.preventDefault(); setBusy(true); setError('');
@@ -74,7 +137,7 @@ export default function SellerStudioView({ setView, onSessionChange }: { setView
 
   const signOut = async () => {
     setBusy(true);
-    try { await apiRequest('/auth/logout', { method: 'POST', body: '{}' }); setAccount(null); onSessionChange?.(null); setApplication(null); setListings([]); setOrders([]); setPayouts([]); setMessage('You are signed out.'); }
+    try { await apiRequest('/auth/logout', { method: 'POST', body: '{}' }); setAccount(null); onSessionChange?.(null); setApplication(null); setListings([]); setOrders([]); setPayouts([]); setPayoutProviderEnabled(false); setMessage('You are signed out.'); }
     catch (cause) { setError(cause instanceof Error ? cause.message : 'Sign out failed.'); }
     finally { setBusy(false); }
   };
@@ -102,7 +165,7 @@ export default function SellerStudioView({ setView, onSessionChange }: { setView
     try {
       let imageUrls = editId ? listings.find((listing) => listing._id === editId)?.imageUrls || [] : [];
       if (form.image) {
-        if (form.image.size > 5 * 1024 * 1024) throw new Error('Choose an image smaller than 5 MB.');
+        if (form.image.size > MAX_IMAGE_BYTES) throw new Error('Choose an image smaller than 5 MB.');
         const image = await fileAsDataUrl(form.image);
         const uploaded = await apiRequest<{ imageUrl: string }>('/seller/products/images', { method: 'POST', body: JSON.stringify({ image }) });
         imageUrls = [uploaded.imageUrl];
@@ -115,8 +178,7 @@ export default function SellerStudioView({ setView, onSessionChange }: { setView
         await apiRequest('/seller/products', { method: 'POST', body: JSON.stringify(body) });
         setMessage('Listing submitted for review. It will appear in the collection after approval.');
       }
-      setEditId('');
-      setForm({ title: '', description: '', category: 'womens', subcategory: 'tops', brand: '', size: 'M', condition: 'excellent', price: '', inventory: '1', image: null });
+      resetListingForm();
       await loadAccount();
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Listing could not be submitted.'); }
     finally { setBusy(false); }
@@ -131,6 +193,8 @@ export default function SellerStudioView({ setView, onSessionChange }: { setView
 
   const editListing = (listing: Listing) => {
     setEditId(listing._id);
+    setImageError('');
+    if (fileInputRef.current) fileInputRef.current.value = '';
     setForm({
       title: listing.title,
       description: listing.description,
@@ -146,40 +210,63 @@ export default function SellerStudioView({ setView, onSessionChange }: { setView
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const updateOrderStatus = async (id: string, status: 'processing') => {
-    setBusy(true); setError('');
-    try { const result = await apiRequest<{ order: SellerOrder }>(`/orders/seller/${id}/status`, { method: 'PATCH', body: JSON.stringify({ status }) }); setOrders((items) => items.map((item) => item._id === id ? result.order : item)); setMessage(`Order status updated to ${status}.`); }
-    catch (cause) { setError(cause instanceof Error ? cause.message : 'Order status could not be updated.'); }
-    finally { setBusy(false); }
+  const updateOrderStatus = async (id: string, status: 'processing'): Promise<boolean> => {
+    setBusy(true); setError(''); setMessage('');
+    try {
+      await apiRequest<{ order: SellerOrder }>(`/orders/seller/${id}/status`, { method: 'PATCH', body: JSON.stringify({ status }) });
+      setMessage(`Order status updated to ${status}.`);
+      await loadAccount();
+      return true;
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Order status could not be updated.');
+      return false;
+    } finally { setBusy(false); }
   };
 
-  const submitShipment = async (event: React.FormEvent) => {
-    event.preventDefault(); setBusy(true); setError('');
+  const submitShipment = async (input: { orderId: string; courierName: string; trackingId: string; shippedAt: string }): Promise<string | null> => {
+    setBusy(true); setError(''); setMessage('');
     try {
-      await apiRequest(`/orders/seller/${shipmentForm.orderId}/shipment`, { method: 'POST', body: JSON.stringify({ courierName: shipmentForm.courierName, trackingId: shipmentForm.trackingId, shippedAt: shipmentForm.shippedAt }) });
-      setShipmentForm({ orderId: '', courierName: '', trackingId: '', shippedAt: '' });
+      await apiRequest(`/orders/seller/${input.orderId}/shipment`, {
+        method: 'POST',
+        body: JSON.stringify({ courierName: input.courierName, trackingId: input.trackingId, shippedAt: input.shippedAt }),
+      });
       setMessage('Shipment submitted. Delivery still requires independent verification; no payout was initiated.');
       await loadAccount();
-    } catch (cause) { setError(cause instanceof Error ? cause.message : 'Shipment could not be submitted.'); }
-    finally { setBusy(false); }
+      return null;
+    } catch (cause) {
+      const msg = cause instanceof Error ? cause.message : 'Shipment could not be submitted.';
+      setError(msg);
+      return msg;
+    } finally { setBusy(false); }
   };
 
-  return <section className="mx-auto min-h-[60vh] max-w-4xl px-6 py-12 md:py-20" aria-labelledby="seller-studio-title">
-    <button onClick={() => setView('about')} className="mb-6 text-xs uppercase tracking-wider text-luxury-gray underline underline-offset-4">Back to GOSH</button>
+  const jumpToSection = (sectionId: string) => {
+    document.getElementById(sectionId)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  return <section className="mx-auto min-h-[60vh] max-w-5xl px-4 py-10 sm:px-6 md:py-16" aria-labelledby="seller-studio-title">
+    <button onClick={() => setView('about')} className="mb-6 min-h-10 text-xs uppercase tracking-wider text-luxury-gray underline underline-offset-4">Back to GOSH</button>
     <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-luxury-gray">Seller workspace</p>
     <h1 id="seller-studio-title" className="mt-2 font-serif text-3xl text-luxury-charcoal">Your GOSH listings</h1>
-    <p className="mt-3 max-w-2xl text-sm leading-6 text-luxury-gray">Manage your listings and fulfillment updates here. Orders remain unpaid; this workspace does not process payments.</p>
-    {error && <p role="alert" className="mt-6 border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">{error}</p>}
+    <p className="mt-3 max-w-2xl text-sm leading-6 text-luxury-gray">Manage your listings, fulfillment updates, and payout snapshots. Payment collection and payout transfers remain disabled in this workspace.</p>
+    {error && <div role="alert" className="mt-6 flex flex-wrap items-center justify-between gap-3 border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"><span>{error}</span><button type="button" onClick={() => void loadAccount()} className="min-h-9 underline underline-offset-4">Retry</button></div>}
     {message && <p role="status" className="mt-6 border border-luxury-border px-4 py-3 text-sm">{message}</p>}
-    {loading ? <p className="py-12 text-sm text-luxury-gray" role="status">Loading your seller account…</p> : !account ? <form onSubmit={signInOrRegister} className="mt-8 grid max-w-xl gap-4 border border-luxury-border p-5 sm:p-7">
+    {loading ? <div className="mt-8 space-y-4" role="status" aria-label="Loading seller workspace">
+      <p className="text-sm text-luxury-gray">Loading your seller workspace…</p>
+      <div className="h-14 animate-pulse border border-luxury-border bg-[#FBFBFA]" />
+      <div className="h-64 animate-pulse border border-luxury-border bg-[#FBFBFA]" />
+    </div> : !account ? <form onSubmit={signInOrRegister} className="mt-8 grid max-w-xl gap-4 border border-luxury-border p-5 sm:p-7">
       <h2 className="font-serif text-xl">{mode === 'login' ? 'Sign in to continue' : 'Create a buyer account'}</h2>
       {mode === 'register' && <label className="grid gap-2 text-xs uppercase tracking-wider text-luxury-gray">Name<input required maxLength={100} value={name} onChange={(event) => setName(event.target.value)} className="min-h-11 border border-luxury-border bg-transparent px-3 text-sm normal-case text-luxury-charcoal" /></label>}
       <label className="grid gap-2 text-xs uppercase tracking-wider text-luxury-gray">Email<input required type="email" value={email} onChange={(event) => setEmail(event.target.value)} className="min-h-11 border border-luxury-border bg-transparent px-3 text-sm normal-case text-luxury-charcoal" /></label>
       <label className="grid gap-2 text-xs uppercase tracking-wider text-luxury-gray">Password<input required minLength={10} maxLength={128} type="password" value={password} onChange={(event) => setPassword(event.target.value)} className="min-h-11 border border-luxury-border bg-transparent px-3 text-sm normal-case text-luxury-charcoal" /></label>
       <button disabled={busy} className="min-h-12 bg-luxury-charcoal px-5 text-xs font-semibold uppercase tracking-widest text-white disabled:opacity-50">{busy ? 'Please wait…' : mode === 'login' ? 'Sign in' : 'Create account'}</button>
-      <button type="button" onClick={() => setMode(mode === 'login' ? 'register' : 'login')} className="min-h-10 text-left text-xs underline underline-offset-4">{mode === 'login' ? 'New to GOSH? Create a buyer account' : 'Already have an account? Sign in'}</button>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <button type="button" onClick={() => setMode(mode === 'login' ? 'register' : 'login')} className="min-h-10 text-left text-xs underline underline-offset-4">{mode === 'login' ? 'New to GOSH? Create a buyer account' : 'Already have an account? Sign in'}</button>
+        {mode === 'login' && <button type="button" onClick={() => setView('forgot-password')} className="min-h-10 text-xs underline underline-offset-4">Forgot password?</button>}
+      </div>
     </form> : <>
-      <div className="mt-7 flex flex-wrap items-center justify-between gap-3 border-y border-luxury-border py-4 text-sm"><span>{account.name} · {account.email} · {account.role}</span><button onClick={() => void signOut()} disabled={busy} className="min-h-10 underline underline-offset-4">Sign out</button></div>
+      <div className="mt-7 flex flex-wrap items-center justify-between gap-3 border-y border-luxury-border py-4 text-sm"><span className="break-all">{account.name} · {account.email} · {account.role}</span><button onClick={() => void signOut()} disabled={busy} className="min-h-10 underline underline-offset-4">Sign out</button></div>
       {account.role !== 'seller' ? <div className="mt-8 border border-luxury-border p-5 sm:p-7">
         <h2 className="font-serif text-xl">Seller application</h2>
         <p className="mt-3 text-sm text-luxury-gray">{application ? <>Application status: <strong className="capitalize text-luxury-charcoal">{application.status}</strong>{application.rejectionReason && <span className="mt-2 block">Review note: {application.rejectionReason}</span>}</> : 'No seller application is linked to this account yet.'}</p>
@@ -197,26 +284,129 @@ export default function SellerStudioView({ setView, onSessionChange }: { setView
           <button disabled={busy} className="min-h-12 bg-luxury-charcoal px-5 text-xs font-semibold uppercase tracking-widest text-white disabled:opacity-50">{busy ? 'Submitting…' : application?.status === 'rejected' ? 'Resubmit application' : 'Submit seller application'}</button>
         </form> : application.status === 'pending' ? <p className="mt-5 text-sm text-luxury-gray">Your application is awaiting manual review.</p> : null}
       </div> : application?.status !== 'approved' ? <p className="mt-8 border border-luxury-border p-5 text-sm">Seller access is unavailable until your application is approved.</p> : <>
-        <form onSubmit={createListing} className="mt-8 grid gap-4 border border-luxury-border p-5 sm:p-7">
-          <h2 className="font-serif text-xl">{editId ? 'Edit listing and resubmit for review' : 'Submit a listing for review'}</h2>
-          <label className="grid gap-2 text-xs uppercase tracking-wider text-luxury-gray">Title<input required minLength={2} maxLength={160} value={form.title} onChange={(event) => setForm({ ...form, title: event.target.value })} className="min-h-11 border border-luxury-border bg-transparent px-3 text-sm normal-case text-luxury-charcoal" /></label>
-          <label className="grid gap-2 text-xs uppercase tracking-wider text-luxury-gray">Description<textarea required minLength={10} maxLength={5000} value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} className="min-h-24 border border-luxury-border bg-transparent p-3 text-sm normal-case text-luxury-charcoal" /></label>
-          <div className="grid gap-4 sm:grid-cols-2">
-            <label className="grid gap-2 text-xs uppercase tracking-wider text-luxury-gray">Department<select value={form.category} onChange={(event) => setForm({ ...form, category: event.target.value })} className="min-h-11 border border-luxury-border bg-luxury-sand px-3 text-sm normal-case text-luxury-charcoal"><option value="womens">Women</option><option value="mens">Men</option><option value="children">Children</option><option value="accessories">Accessories</option></select></label>
-            <label className="grid gap-2 text-xs uppercase tracking-wider text-luxury-gray">Category<input required maxLength={80} value={form.subcategory} onChange={(event) => setForm({ ...form, subcategory: event.target.value })} className="min-h-11 border border-luxury-border bg-transparent px-3 text-sm normal-case text-luxury-charcoal" /></label>
-            <label className="grid gap-2 text-xs uppercase tracking-wider text-luxury-gray">Brand<input maxLength={100} value={form.brand} onChange={(event) => setForm({ ...form, brand: event.target.value })} className="min-h-11 border border-luxury-border bg-transparent px-3 text-sm normal-case text-luxury-charcoal" /></label>
-            <label className="grid gap-2 text-xs uppercase tracking-wider text-luxury-gray">Size<input required maxLength={30} value={form.size} onChange={(event) => setForm({ ...form, size: event.target.value })} className="min-h-11 border border-luxury-border bg-transparent px-3 text-sm normal-case text-luxury-charcoal" /></label>
-            <label className="grid gap-2 text-xs uppercase tracking-wider text-luxury-gray">Condition<select value={form.condition} onChange={(event) => setForm({ ...form, condition: event.target.value })} className="min-h-11 border border-luxury-border bg-luxury-sand px-3 text-sm normal-case text-luxury-charcoal"><option value="pristine">Pristine</option><option value="excellent">Excellent</option><option value="very_good">Very good</option><option value="good">Good</option></select></label>
-            <label className="grid gap-2 text-xs uppercase tracking-wider text-luxury-gray">Price (₹)<input required type="number" min="0.01" step="0.01" value={form.price} onChange={(event) => setForm({ ...form, price: event.target.value })} className="min-h-11 border border-luxury-border bg-transparent px-3 text-sm normal-case text-luxury-charcoal" /></label>
-            <label className="grid gap-2 text-xs uppercase tracking-wider text-luxury-gray">Inventory<input required type="number" min="1" step="1" value={form.inventory} onChange={(event) => setForm({ ...form, inventory: event.target.value })} className="min-h-11 border border-luxury-border bg-transparent px-3 text-sm normal-case text-luxury-charcoal" /></label>
-            <label className="grid gap-2 text-xs uppercase tracking-wider text-luxury-gray">Photo (JPEG, PNG, WebP; max 5 MB){editId && <span className="normal-case">Leave empty to keep the current photo.</span>}<input type="file" accept="image/jpeg,image/png,image/webp" onChange={(event) => setForm({ ...form, image: event.target.files?.[0] || null })} className="min-h-11 py-2 text-xs normal-case text-luxury-charcoal" /></label>
+        <nav aria-label="Seller Studio sections" className="mt-6 flex flex-wrap gap-2">
+          <button type="button" onClick={() => jumpToSection('seller-listing-form')} className="min-h-10 border border-luxury-border px-3.5 text-xs uppercase tracking-wider hover:border-luxury-charcoal">
+            {editId ? 'Edit listing' : 'Submit listing'}
+          </button>
+          <button type="button" onClick={() => jumpToSection('seller-listings')} className="min-h-10 border border-luxury-border px-3.5 text-xs uppercase tracking-wider hover:border-luxury-charcoal">
+            Listings ({listings.length})
+          </button>
+          <button type="button" onClick={() => jumpToSection('seller-orders')} className="min-h-10 border border-luxury-border px-3.5 text-xs uppercase tracking-wider hover:border-luxury-charcoal">
+            Orders ({orders.length})
+          </button>
+          <button type="button" onClick={() => jumpToSection('seller-payouts')} className="min-h-10 border border-luxury-border px-3.5 text-xs uppercase tracking-wider hover:border-luxury-charcoal">
+            Payout ledger ({payouts.length})
+          </button>
+        </nav>
+
+        <form id="seller-listing-form" onSubmit={createListing} className="mt-6 grid gap-4 border border-luxury-border p-4 sm:p-7">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="font-serif text-xl">{editId ? 'Edit listing and resubmit for review' : 'Submit a listing for review'}</h2>
+            {editId && (
+              <button type="button" onClick={resetListingForm} className="min-h-10 text-xs uppercase tracking-wider text-luxury-gray underline underline-offset-4 hover:text-luxury-charcoal">
+                Cancel edit
+              </button>
+            )}
           </div>
-          <button disabled={busy} className="min-h-12 bg-luxury-charcoal px-5 text-xs font-semibold uppercase tracking-widest text-white disabled:opacity-50">{busy ? 'Submitting…' : editId ? 'Update listing' : 'Submit for review'}</button>
+          <label className="grid gap-2 text-xs uppercase tracking-wider text-luxury-gray">Title<input required minLength={2} maxLength={160} value={form.title} onChange={(event) => setForm({ ...form, title: event.target.value })} className="min-h-11 w-full border border-luxury-border bg-transparent px-3 text-sm normal-case text-luxury-charcoal" /></label>
+          <label className="grid gap-2 text-xs uppercase tracking-wider text-luxury-gray">Description<textarea required minLength={10} maxLength={5000} value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} className="min-h-24 w-full border border-luxury-border bg-transparent p-3 text-sm normal-case text-luxury-charcoal" /></label>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <label className="grid gap-2 text-xs uppercase tracking-wider text-luxury-gray">Department<select value={form.category} onChange={(event) => setForm({ ...form, category: event.target.value })} className="min-h-11 w-full border border-luxury-border bg-luxury-sand px-3 text-sm normal-case text-luxury-charcoal"><option value="womens">Women</option><option value="mens">Men</option><option value="children">Children</option><option value="accessories">Accessories</option></select></label>
+            <label className="grid gap-2 text-xs uppercase tracking-wider text-luxury-gray">Category<input required maxLength={80} value={form.subcategory} onChange={(event) => setForm({ ...form, subcategory: event.target.value })} className="min-h-11 w-full border border-luxury-border bg-transparent px-3 text-sm normal-case text-luxury-charcoal" /></label>
+            <label className="grid gap-2 text-xs uppercase tracking-wider text-luxury-gray">Brand<input maxLength={100} value={form.brand} onChange={(event) => setForm({ ...form, brand: event.target.value })} className="min-h-11 w-full border border-luxury-border bg-transparent px-3 text-sm normal-case text-luxury-charcoal" /></label>
+            <label className="grid gap-2 text-xs uppercase tracking-wider text-luxury-gray">Size<input required maxLength={30} value={form.size} onChange={(event) => setForm({ ...form, size: event.target.value })} className="min-h-11 w-full border border-luxury-border bg-transparent px-3 text-sm normal-case text-luxury-charcoal" /></label>
+            <label className="grid gap-2 text-xs uppercase tracking-wider text-luxury-gray">Condition<select value={form.condition} onChange={(event) => setForm({ ...form, condition: event.target.value })} className="min-h-11 w-full border border-luxury-border bg-luxury-sand px-3 text-sm normal-case text-luxury-charcoal"><option value="pristine">Pristine</option><option value="excellent">Excellent</option><option value="very_good">Very good</option><option value="good">Good</option></select></label>
+            <label className="grid gap-2 text-xs uppercase tracking-wider text-luxury-gray">Price (₹)<input required type="number" min="0.01" step="0.01" value={form.price} onChange={(event) => setForm({ ...form, price: event.target.value })} className="min-h-11 w-full border border-luxury-border bg-transparent px-3 text-sm normal-case text-luxury-charcoal" /></label>
+            <label className="grid gap-2 text-xs uppercase tracking-wider text-luxury-gray">Inventory<input required type="number" min="1" step="1" value={form.inventory} onChange={(event) => setForm({ ...form, inventory: event.target.value })} className="min-h-11 w-full border border-luxury-border bg-transparent px-3 text-sm normal-case text-luxury-charcoal" /></label>
+            <div className="grid gap-2">
+              <label className="grid gap-2 text-xs uppercase tracking-wider text-luxury-gray">
+                Photo (JPEG, PNG, WebP; max 5 MB)
+                {editId && <span className="normal-case">Leave empty to keep the current photo.</span>}
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  onChange={(event) => handleFileChange(event.target.files?.[0] || null)}
+                  className="min-h-11 w-full max-w-full py-2 text-xs normal-case text-luxury-charcoal"
+                />
+              </label>
+              {imageError && <p role="alert" className="text-xs text-red-800">{imageError}</p>}
+            </div>
+          </div>
+
+          {(localPreviewUrl || (editingListing && editingListing.imageUrls.length > 0)) && (
+            <div className="border border-luxury-border bg-[#FBFBFA] p-4">
+              {localPreviewUrl && form.image ? (
+                <div className="flex flex-wrap items-start gap-4">
+                  <div className="h-32 w-24 shrink-0 overflow-hidden border border-luxury-border bg-luxury-sand">
+                    <img src={localPreviewUrl} alt={`Local preview of ${form.image.name}`} className="h-full w-full object-cover" />
+                  </div>
+                  <div className="min-w-0 flex-1 space-y-2">
+                    <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-luxury-gray">
+                      Local photo preview (uploads on submit)
+                    </p>
+                    <p className="truncate text-sm font-medium text-luxury-charcoal">{form.image.name}</p>
+                    <p className="font-mono text-xs text-luxury-gray">
+                      {(form.image.size / 1024) >= 1024
+                        ? `${(form.image.size / (1024 * 1024)).toFixed(2)} MB`
+                        : `${Math.max(1, Math.round(form.image.size / 1024))} KB`}
+                    </p>
+                    {editId && editingListing && editingListing.imageUrls.length > 0 && (
+                      <p className="text-xs text-luxury-gray">Submitting replaces the current listing photo.</p>
+                    )}
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => fileInputRef.current?.click()}
+                        className="min-h-10 border border-luxury-charcoal px-3.5 text-xs uppercase tracking-wider text-luxury-charcoal"
+                      >
+                        Replace photo
+                      </button>
+                      <button
+                        type="button"
+                        onClick={clearSelectedFile}
+                        className="min-h-10 border border-luxury-border px-3.5 text-xs uppercase tracking-wider text-luxury-gray hover:text-red-700"
+                      >
+                        Remove selected photo
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ) : editingListing && editingListing.imageUrls.length > 0 ? (
+                <div className="space-y-3">
+                  <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-luxury-gray">
+                    Current uploaded {editingListing.imageUrls.length === 1 ? 'photo' : `photos (${editingListing.imageUrls.length})`}
+                  </p>
+                  <div className="flex gap-3 overflow-x-auto pb-1">
+                    {editingListing.imageUrls.map((url, index) => (
+                      <div key={`${url}-${index}`} className="h-28 w-22 shrink-0 overflow-hidden border border-luxury-border bg-luxury-sand">
+                        <ProductImage src={resolveProductImageUrl(url)} alt={`${editingListing.title} photo ${index + 1}`} className="h-full w-full object-cover" />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          )}
+
+          <div className="flex flex-wrap gap-3">
+            <button disabled={busy} className="min-h-12 flex-1 bg-luxury-charcoal px-5 text-xs font-semibold uppercase tracking-widest text-white disabled:opacity-50">{busy ? 'Submitting…' : editId ? 'Update listing' : 'Submit for review'}</button>
+            {editId && <button type="button" disabled={busy} onClick={resetListingForm} className="min-h-12 border border-luxury-border px-5 text-xs font-semibold uppercase tracking-widest disabled:opacity-50">Cancel</button>}
+          </div>
         </form>
-        <div className="mt-10"><h2 className="font-serif text-2xl">Your listings</h2>{listings.length ? <ul className="mt-4 divide-y divide-luxury-border border-y border-luxury-border">{listings.map((listing) => <li key={listing._id} className="flex flex-wrap items-center justify-between gap-4 py-4"><div className="flex min-w-0 items-center gap-4"><div className="h-20 w-16 shrink-0 overflow-hidden bg-luxury-sand">{listing.imageUrls?.[0] ? <ProductImage src={resolveProductImageUrl(listing.imageUrls[0])} alt={listing.title} className="h-full w-full object-cover"/> : <ProductImage alt={listing.title} className="h-full w-full"/>}</div><div><h3 className="font-medium">{listing.title}</h3><p className="mt-1 text-xs capitalize text-luxury-gray">{listing.status.replace('_', ' ')} · ₹{(listing.pricePaise / 100).toFixed(2)} · {listing.inventory ?? 1} in stock</p>{listing.rejectionReason && <p className="mt-1 text-xs text-luxury-gray">Review note: {listing.rejectionReason}</p>}</div></div>{!['removed', 'sold'].includes(listing.status) && <div className="flex gap-2"><button disabled={busy} onClick={() => editListing(listing)} className="min-h-10 border border-luxury-border px-4 text-xs uppercase tracking-wider disabled:opacity-50">Edit</button><button disabled={busy} onClick={() => void archiveListing(listing._id)} className="min-h-10 border border-luxury-border px-4 text-xs uppercase tracking-wider disabled:opacity-50">Archive</button></div>}</li>)}</ul> : <p className="mt-4 text-sm text-luxury-gray">You have not submitted any listings yet.</p>}</div>
-        <div className="mt-12"><h2 className="font-serif text-2xl">Shipment confirmation</h2><p className="mt-2 text-xs text-luxury-gray">Submitting shipment does not verify delivery or initiate a payout.</p><form onSubmit={submitShipment} className="mt-4 grid gap-3 border border-luxury-border p-5 sm:grid-cols-2"><label className="grid gap-2 text-xs uppercase tracking-wider text-luxury-gray">Paid order<select required value={shipmentForm.orderId} onChange={(event) => setShipmentForm({ ...shipmentForm, orderId: event.target.value })} className="min-h-11 border border-luxury-border bg-luxury-sand px-3 text-sm normal-case text-luxury-charcoal"><option value="">Select order</option>{orders.filter((order) => order.paymentStatus === 'paid' && order.status !== 'shipped' && order.status !== 'delivered' && order.status !== 'cancelled').map((order) => <option key={order._id} value={order._id}>{order.orderNumber}</option>)}</select></label><label className="grid gap-2 text-xs uppercase tracking-wider text-luxury-gray">Courier name<input required minLength={2} maxLength={100} value={shipmentForm.courierName} onChange={(event) => setShipmentForm({ ...shipmentForm, courierName: event.target.value })} className="min-h-11 border border-luxury-border bg-transparent px-3 text-sm normal-case text-luxury-charcoal" /></label><label className="grid gap-2 text-xs uppercase tracking-wider text-luxury-gray">Tracking ID<input required minLength={3} maxLength={200} value={shipmentForm.trackingId} onChange={(event) => setShipmentForm({ ...shipmentForm, trackingId: event.target.value })} className="min-h-11 border border-luxury-border bg-transparent px-3 text-sm normal-case text-luxury-charcoal" /></label><label className="grid gap-2 text-xs uppercase tracking-wider text-luxury-gray">Shipment date<input required type="datetime-local" value={shipmentForm.shippedAt} onChange={(event) => setShipmentForm({ ...shipmentForm, shippedAt: event.target.value ? new Date(event.target.value).toISOString() : '' })} className="min-h-11 border border-luxury-border bg-transparent px-3 text-sm normal-case text-luxury-charcoal" /></label><button disabled={busy} className="min-h-11 bg-luxury-charcoal px-5 text-xs uppercase tracking-widest text-white disabled:opacity-50 sm:col-span-2">Submit shipment</button></form></div>
-        <div className="mt-12"><h2 className="font-serif text-2xl">Orders for your listings</h2><p className="mt-2 text-xs text-luxury-gray">New orders use the 5% seller commission. Historical orders show their original snapshot rate.</p>{orders.length ? <ul className="mt-4 divide-y divide-luxury-border border-y border-luxury-border">{orders.map((order) => { const next = order.status === 'pending_fulfillment' ? 'processing' as const : null; const commission = order.sellerCommissionPaise ?? order.platformCommissionPaise; return <li key={order._id} className="flex flex-wrap items-center justify-between gap-4 py-4"><div><p className="font-mono text-xs">{order.orderNumber}</p><p className="mt-1 text-xs capitalize text-luxury-gray">{order.status.replaceAll('_', ' ')} · Payment {order.paymentStatus}</p><p className="mt-2 text-sm">{order.items.map((item) => `${item.title} × ${item.quantity}`).join(', ')} · Total ₹{(order.totalPaise / 100).toFixed(2)}</p><p className="mt-1 text-xs text-luxury-gray">Snapshot: {order.commissionRateBps / 100}% commission (−₹{(commission / 100).toFixed(2)}); estimated seller earnings ₹{(order.sellerSharePaise / 100).toFixed(2)}. Shipping and tax excluded.</p></div>{next && order.paymentStatus === 'paid' && <button disabled={busy} onClick={() => void updateOrderStatus(order._id, next)} className="min-h-10 border border-luxury-border px-4 text-xs uppercase tracking-wider disabled:opacity-50">Mark {next}</button>}</li>; })}</ul> : <p className="mt-4 text-sm text-luxury-gray">No orders for your listings.</p>}</div>
-        <div className="mt-12"><h2 className="font-serif text-2xl">Payout ledger</h2><p className="mt-2 text-xs text-luxury-gray">Pending or blocked records are not money already transferred. Buyer acknowledgement does not make payout eligible; courier or admin trusted delivery verification is required.</p>{payouts.length ? <ul className="mt-4 divide-y divide-luxury-border border-y border-luxury-border">{payouts.map((payout) => <li key={payout._id} className="py-4"><p className="font-mono text-xs">{payout.status}</p><p className="mt-1 text-sm">Product ₹{(payout.productSubtotalPaise / 100).toFixed(2)} − 5% commission ₹{(payout.commissionAmountPaise / 100).toFixed(2)} = seller earnings ₹{(payout.sellerNetPaise / 100).toFixed(2)}</p>{payout.failureReason && <p className="mt-1 text-xs text-luxury-gray">{payout.failureReason === 'delivery_not_verified' ? 'Blocked: awaiting authenticated courier or authorized admin delivery verification.' : payout.failureReason}</p>}</li>)}</ul> : <p className="mt-4 text-sm text-luxury-gray">No payout records yet.</p>}</div>
+
+        <div id="seller-listings" className="mt-10"><h2 className="font-serif text-2xl">Your listings</h2>{listings.length ? <ul className="mt-4 divide-y divide-luxury-border border-y border-luxury-border">{listings.map((listing) => <li key={listing._id} className="flex flex-wrap items-center justify-between gap-4 py-4"><div className="flex min-w-0 flex-1 items-center gap-4"><div className="h-20 w-16 shrink-0 overflow-hidden bg-luxury-sand">{listing.imageUrls?.[0] ? <ProductImage src={resolveProductImageUrl(listing.imageUrls[0])} alt={listing.title} className="h-full w-full object-cover"/> : <ProductImage alt={listing.title} className="h-full w-full"/>}</div><div className="min-w-0 flex-1"><h3 className="break-words font-medium">{listing.title}</h3><p className="mt-1 text-xs capitalize text-luxury-gray">{listing.status.replace('_', ' ')} · ₹{(listing.pricePaise / 100).toFixed(2)} · {listing.inventory ?? 1} in stock</p>{listing.rejectionReason && <p className="mt-1 break-words text-xs text-luxury-gray">Review note: {listing.rejectionReason}</p>}</div></div>{!['removed', 'sold'].includes(listing.status) && <div className="flex flex-wrap gap-2"><button disabled={busy} onClick={() => editListing(listing)} className="min-h-11 border border-luxury-border px-4 text-xs uppercase tracking-wider disabled:opacity-50">Edit</button><button disabled={busy} onClick={() => void archiveListing(listing._id)} className="min-h-11 border border-luxury-border px-4 text-xs uppercase tracking-wider disabled:opacity-50">Archive</button></div>}</li>)}</ul> : <div className="mt-4 border border-dashed border-luxury-border p-8 text-center"><p className="font-serif text-lg">You have not submitted any listings yet.</p><p className="mt-2 text-xs text-luxury-gray">Submitted pieces enter moderation review before appearing in the public collection.</p><button type="button" onClick={() => jumpToSection('seller-listing-form')} className="mt-4 min-h-11 border border-luxury-charcoal px-4 text-xs uppercase tracking-wider">Create your first listing</button></div>}</div>
+        <div id="seller-orders">
+          <SellerOrdersSection
+            orders={orders}
+            payouts={payouts}
+            payoutProviderEnabled={payoutProviderEnabled}
+            busy={busy}
+            onMarkProcessing={(id) => updateOrderStatus(id, 'processing')}
+            onSubmitShipment={submitShipment}
+          />
+        </div>
+        <div id="seller-payouts" className="mt-12"><h2 className="font-serif text-2xl">Payout ledger</h2><p className="mt-2 text-xs text-luxury-gray">Pending or blocked records are not money already transferred. Buyer acknowledgement does not make payout eligible; courier or admin trusted delivery verification is required.</p>{payouts.length ? <ul className="mt-4 divide-y divide-luxury-border border-y border-luxury-border">{payouts.map((payout) => { const orderRef = payout.order && typeof payout.order === 'object' ? payout.order.orderNumber : undefined; return <li key={payout._id} className="py-4"><p className="break-all font-mono text-xs">{orderRef ? `${orderRef} · ` : ''}{formatPayoutStatus(payout.status)}</p><p className="mt-1 text-sm">Product ₹{(payout.productSubtotalPaise / 100).toFixed(2)} − {payout.commissionRateBps / 100}% commission ₹{(payout.commissionAmountPaise / 100).toFixed(2)} = seller earnings ₹{(payout.sellerNetPaise / 100).toFixed(2)}</p>{payout.failureReason && <p className="mt-1 text-xs text-luxury-gray">{formatPayoutFailureReason(payout.failureReason)}</p>}</li>; })}</ul> : <p className="mt-4 border border-dashed border-luxury-border p-6 text-center text-sm text-luxury-gray">No payout records yet.</p>}</div>
       </>}
     </>}
   </section>;

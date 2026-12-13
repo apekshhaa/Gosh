@@ -31,17 +31,17 @@ export default function WishlistView({
       <div className="mx-auto max-w-7xl">
         
         {/* Underlined Header Title */}
-        <div className="border-b border-luxury-border pb-6 mb-12 flex justify-between items-end">
+        <div className="border-b border-luxury-border pb-6 mb-10 flex flex-wrap justify-between items-end gap-4">
           <div className="text-left">
-            <h2 className="font-serif text-3xl font-light tracking-tight text-luxury-charcoal uppercase md:text-4xl">
-              Curated Wishlist
-            </h2>
+            <h1 className="font-serif text-3xl font-light tracking-tight text-luxury-charcoal uppercase md:text-4xl">
+              Saved Wishlist
+            </h1>
             <p className="font-sans text-xs text-luxury-gray mt-2 max-w-md">
-              A private digital registry of single-piece archive items held specifically for your consideration.
+              Keep track of one-of-a-kind pieces you are considering. Saving an item does not reserve it until checkout.
             </p>
           </div>
           <span className="font-mono text-xs text-luxury-gray uppercase">
-            {wishlist.length} {wishlist.length === 1 ? 'Item Saving' : 'Items Saved'}
+            {wishlist.length} {wishlist.length === 1 ? 'Item saved' : 'Items saved'}
           </span>
         </div>
 
@@ -134,17 +134,17 @@ export default function WishlistView({
               animate={{ opacity: 1, y: 0 }}
               className="flex flex-col items-center justify-center py-20 px-6 border border-dashed border-luxury-border text-center bg-luxury-border/10 max-w-lg mx-auto rounded"
             >
-              <Heart className="h-10 w-10 text-luxury-gray mb-4 animate-pulse" />
-              <p className="font-serif italic text-lg text-luxury-charcoal">Your curated wishlist layout is empty.</p>
-              <p className="font-sans text-xs text-luxury-gray mt-2 max-w-xs">
-                Browse our fresh sustainable arrivals or the comprehensive collection to bookmark unique historical releases.
+              <Heart className="h-9 w-9 text-luxury-gray mb-4" aria-hidden="true" />
+              <p className="font-serif text-xl text-luxury-charcoal">Your wishlist is empty.</p>
+              <p className="font-sans text-xs leading-5 text-luxury-gray mt-2 max-w-xs">
+                Save pre-loved pieces while browsing the collection so you can revisit them anytime.
               </p>
               <button
                 onClick={() => setView('shop')}
-                className="group flex items-center space-x-3 bg-luxury-charcoal font-semibold text-xs tracking-widest text-[#FAF9F6] px-8 py-3.5 mt-8 uppercase hover:bg-opacity-90 transition-all"
+                className="group flex min-h-11 items-center space-x-3 bg-luxury-charcoal font-semibold text-xs tracking-widest text-[#FAF9F6] px-7 py-3 mt-7 uppercase hover:bg-opacity-90 transition-all"
               >
-                <span>Discover Collections</span>
-                <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-1" />
+                <span>Browse the collection</span>
+                <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-1" aria-hidden="true" />
               </button>
             </motion.div>
           )}

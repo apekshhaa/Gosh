@@ -38,6 +38,9 @@ export interface AuthUser {
   name: string;
   email: string;
   role: 'buyer' | 'seller' | 'admin';
+  emailVerified?: boolean;
+  phoneVerified?: boolean;
+  status?: 'active' | 'suspended' | 'closed';
 }
 
 export interface Filters {
@@ -48,4 +51,4 @@ export interface Filters {
   searchQuery: string;
 }
 
-export type ViewState = 'home' | 'shop' | 'womens' | 'steals' | 'new' | 'wishlist' | 'cart' | 'detail' | 'checkout' | 'account' | 'login' | 'register' | 'about' | 'seller' | 'seller-storefront' | 'admin' | 'orders' | 'tracking' | 'faq' | 'contact' | 'shipping' | 'returns' | 'privacy';
+export type ViewState = 'home' | 'shop' | 'womens' | 'steals' | 'new' | 'wishlist' | 'cart' | 'detail' | 'checkout' | 'account' | 'login' | 'register' | 'forgot-password' | 'reset-password' | 'about' | 'seller' | 'seller-storefront' | 'admin' | 'orders' | 'tracking' | 'faq' | 'contact' | 'shipping' | 'returns' | 'privacy';

@@ -15,22 +15,24 @@ export default function AboutView({ setView }: AboutViewProps) {
         <div className="grid grid-cols-1 md:grid-cols-12 gap-10 items-center">
           <div className="md:col-span-5 md:col-start-1 text-left">
             <p className="font-mono text-[10px] tracking-[0.25em] text-luxury-gray uppercase mb-4">
-              Our Vision & Philosophy
+              About GOSH
             </p>
             <h1 className="font-serif text-3xl leading-tight text-luxury-charcoal uppercase tracking-[0.05em] md:text-5xl mb-6">
-              Reimagining the Lifecycle of Elegance.
+              Giving Good Clothes a Second Life.
             </h1>
             <p className="font-sans text-sm leading-relaxed text-luxury-gray md:text-base mb-8">
-              GOSH gives pre-loved clothes another chance to be loved. Browse our finds, or get in touch to list your own clothes for someone else to discover. Every piece has a story, and together we can help it continue.
+              GOSH is a curated second-hand fashion marketplace connecting buyers with pre-loved pieces from independent sellers. Browse available finds, or apply through Seller Studio to list garments from your own wardrobe.
             </p>
-            <button
-              onClick={() => setView('shop')}
-              className="group inline-flex items-center gap-2 bg-[#18231a] text-[#FAF9F6] px-6 py-3.5 text-xs font-semibold tracking-widest uppercase transition-all hover:bg-[#2d392f] rounded-full"
-            >
-              Explore GOSH Archives
-              <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-1" />
-            </button>
-            <button onClick={() => setView('seller')} className="mt-3 inline-flex min-h-11 items-center rounded-full border border-luxury-charcoal px-6 py-3 text-xs font-semibold tracking-widest text-luxury-charcoal uppercase transition-colors hover:bg-[#18231a] hover:text-white">Sell with GOSH</button>
+            <div className="flex flex-wrap gap-3">
+              <button
+                onClick={() => setView('shop')}
+                className="group inline-flex min-h-11 items-center gap-2 bg-[#18231a] text-[#FAF9F6] px-6 py-3 text-xs font-semibold tracking-widest uppercase transition-all hover:bg-[#2d392f] rounded-full"
+              >
+                Browse the Collection
+                <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-1" />
+              </button>
+              <button onClick={() => setView('seller')} className="inline-flex min-h-11 items-center rounded-full border border-luxury-charcoal px-6 py-3 text-xs font-semibold tracking-widest text-luxury-charcoal uppercase transition-colors hover:bg-[#18231a] hover:text-white">Sell with GOSH</button>
+            </div>
           </div>
           
           <div className="md:col-span-6 md:col-start-7">
@@ -75,17 +77,17 @@ export default function AboutView({ setView }: AboutViewProps) {
           {/* Text Content */}
           <div className="w-full md:w-1/2 md:pl-12 text-left space-y-6">
             <p className="font-mono text-[10px] tracking-[0.25em] text-luxury-gray uppercase">
-              The Atelier Chronicles
+              Community Wardrobe
             </p>
             <h2 className="font-serif text-3xl tracking-wide text-luxury-charcoal uppercase">
               Our Story
             </h2>
             <div className="space-y-4 font-sans text-sm md:text-base text-luxury-gray leading-relaxed">
               <p>
-                GOSH brings together pre-loved clothes and people looking for their next favourite piece. Sellers can message us to ask about listing their clothes, and shoppers can browse what is currently available.
+                GOSH brings together thoughtful second-hand garments and shoppers looking for their next favourite piece. Approved sellers manage their own listings and storefronts, while buyers can explore items by size, condition, category, and seller.
               </p>
               <p>
-                GOSH is a place to shop pre-loved clothes, and other people can sell their own pieces here too. Message us to learn how to list an item. By connecting sellers and shoppers, we are building a community that values quality over quantity and gives good clothes a longer life.
+                Whether you are discovering a one-of-a-kind jacket or passing along pieces you no longer wear, our goal is straightforward: keep wearable clothing in circulation with clear descriptions, pricing, and order tracking.
               </p>
             </div>
           </div>

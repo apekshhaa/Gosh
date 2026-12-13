@@ -15,6 +15,8 @@ const CheckoutView = React.lazy(() => import('./components/CheckoutView'));
 const AdminDashboard = React.lazy(() => import('./components/AdminDashboard'));
 const LoginView = React.lazy(() => import('./components/LoginView'));
 const RegisterView = React.lazy(() => import('./components/RegisterView'));
+const ForgotPasswordView = React.lazy(() => import('./components/ForgotPasswordView'));
+const ResetPasswordView = React.lazy(() => import('./components/ResetPasswordView'));
 const BuyerAccountView = React.lazy(() => import('./components/BuyerAccountView'));
 import { getPublicProduct, getPublicProducts } from './api/products';
 import { ApiError, apiRequest } from './api/client';
@@ -43,6 +45,8 @@ function routeFromLocation(): Route {
   if (path === '/admin') return { view: 'admin' };
   if (path === '/login') return { view: 'login' };
   if (path === '/register') return { view: 'register' };
+  if (path === '/forgot-password') return { view: 'forgot-password' };
+  if (path === '/reset-password') return { view: 'reset-password' };
   if (path === '/account') return { view: 'account' };
   if (path === '/orders') return { view: 'orders' };
   const orderMatch = path.match(ORDER_PATH);
@@ -73,7 +77,7 @@ function routePath(view: ViewState, product: Product | null, query: string, cate
     return params.size ? `/shop?${params.toString()}` : '/shop';
   }
   const paths: Partial<Record<ViewState, string>> = {
-    home: '/', womens: '/women', wishlist: '/wishlist', cart: '/cart', checkout: '/checkout', about: '/about', seller: '/seller', orders: '/orders', admin: '/admin', login: '/login', register: '/register', account: '/account'
+    home: '/', womens: '/women', wishlist: '/wishlist', cart: '/cart', checkout: '/checkout', about: '/about', seller: '/seller', orders: '/orders', admin: '/admin', login: '/login', register: '/register', 'forgot-password': '/forgot-password', 'reset-password': '/reset-password', account: '/account'
   };
   return paths[view] || '/';
 }
@@ -265,7 +269,17 @@ export default function App() {
     return () => preference.removeEventListener('change', applySystemTheme);
   }, [hasManualTheme]);
   useEffect(() => {
-    const name = currentView === 'detail' && selectedProduct ? selectedProduct.title : currentView === 'home' ? 'Pre-loved clothing' : currentView === 'seller-storefront' ? 'Seller storefront' : currentView;
+    const name = currentView === 'detail' && selectedProduct
+      ? selectedProduct.title
+      : currentView === 'home'
+        ? 'Pre-loved clothing'
+        : currentView === 'seller-storefront'
+          ? 'Seller storefront'
+          : currentView === 'forgot-password'
+            ? 'Forgot password'
+            : currentView === 'reset-password'
+              ? 'Reset password'
+              : currentView;
     document.title = `${name.charAt(0).toUpperCase()}${name.slice(1)} | GOSH`;
     const description = currentView === 'detail' && selectedProduct
       ? `${selectedProduct.title} by ${selectedProduct.brand}. ${selectedProduct.description} Price ${selectedProduct.price ? `₹${selectedProduct.price}` : 'to be added'}.`
@@ -365,18 +379,34 @@ export default function App() {
               {currentView === 'shop' && <ShopView products={catalogProducts} dataState={apiState} onRetry={() => setRetryProducts((value) => value + 1)} setView={setView} setSelectedProduct={setSelectedProduct} initialSearchQuery={searchQuery} initialCategory={shopCategory} onCategoryChange={updateShopCategory} clearSearchQuery={clearShopSearch} wishlist={wishlist} onToggleWishlist={toggleWishlist} />}
               {currentView === 'womens' && <ShopView products={catalogProducts} dataState={apiState} onRetry={() => setRetryProducts((value) => value + 1)} setView={setView} setSelectedProduct={setSelectedProduct} initialSearchQuery="" initialCategory="All" clearSearchQuery={() => onSearch('')} wishlist={wishlist} onToggleWishlist={toggleWishlist} />}
               {currentView === 'detail' && selectedProduct && <ProductDetailView products={catalogProducts} product={selectedProduct} setView={setView} setSelectedProduct={setSelectedProduct} onViewSeller={openSellerStorefront} onBack={() => window.history.state?.gosh ? window.history.back() : setView('shop')} onAddToCart={addToCart} isWishlisted={wishlist.some((item) => item.id === selectedProduct.id)} onToggleWishlist={() => toggleWishlist(selectedProduct)} />}
-              {currentView === 'detail' && !selectedProduct && detailLoading && <p className="mx-auto max-w-7xl px-6 py-24 text-center text-sm text-luxury-gray" role="status">Loading this listing…</p>}
+              {currentView === 'detail' && !selectedProduct && detailLoading && (
+                <div role="status" aria-label="Loading listing details" className="mx-auto max-w-7xl px-4 py-12 sm:px-6 md:px-12 md:py-20">
+                  <p className="mb-6 text-sm text-luxury-gray">Loading this listing…</p>
+                  <div className="grid grid-cols-1 gap-10 lg:grid-cols-12 lg:gap-16" aria-hidden="true">
+                    <div className="lg:col-span-7 aspect-[3/4] animate-pulse bg-[#eee8df]" />
+                    <div className="lg:col-span-5 space-y-4">
+                      <div className="h-3 w-32 animate-pulse bg-[#eee8df]" />
+                      <div className="h-9 w-3/4 animate-pulse bg-[#eee8df]" />
+                      <div className="h-6 w-28 animate-pulse bg-[#eee8df]" />
+                      <div className="h-12 w-full animate-pulse bg-[#eee8df]" />
+                      <div className="h-28 w-full animate-pulse bg-[#eee8df]" />
+                    </div>
+                  </div>
+                </div>
+              )}
               {currentView === 'wishlist' && <WishlistView wishlist={visibleWishlist} setView={setView} setSelectedProduct={setSelectedProduct} onRemoveFromWishlist={(product) => toggleWishlist(product)} onMoveToBag={(product) => { if (product.isSoldOut || product.price <= 0) return; addToCart(product); setView('cart'); }} />}
               {currentView === 'cart' && <CartView cart={visibleCart} setView={setView} setSelectedProduct={setSelectedProduct} onRemoveItem={(id) => removeFromCart(id)} />}
               {currentView === 'checkout' && <CheckoutView cart={visibleCart} setView={setView} setSelectedProduct={setSelectedProduct} onRemoveItem={removeFromCart} onOrderCreated={(id) => { clearCart(); openOrder(id); }} onAuth={setAuthUser} />}
               {currentView === 'login' && <LoginView setView={setView} onLoginSuccess={setAuthUser} />}
               {currentView === 'register' && <RegisterView setView={setView} onRegisterSuccess={setAuthUser} />}
+              {currentView === 'forgot-password' && <ForgotPasswordView setView={setView} />}
+              {currentView === 'reset-password' && <ResetPasswordView setView={setView} />}
               {currentView === 'account' && <BuyerAccountView user={authUser} loading={authLoading} setView={setView} onLogout={() => { void signOut(); }} />}
               {currentView === 'about' && <AboutView setView={setView} />}
               {currentView === 'seller' && <SellerStudioView setView={setView} onSessionChange={setAuthUser} />}
               {currentView === 'seller-storefront' && <SellerStorefrontView slug={sellerSlug} products={catalogProducts} dataState={apiState} onRetry={() => setRetryProducts((value) => value + 1)} setView={setView} setSelectedProduct={setSelectedProduct} wishlist={wishlist} onToggleWishlist={toggleWishlist} />}
               {currentView === 'admin' && <AdminDashboard setView={setView} />}
-              {currentView === 'orders' && <OrdersView orderId={orderId} setOrderId={openOrder} setView={setView} />}
+              {currentView === 'orders' && <OrdersView orderId={orderId} setOrderId={openOrder} setView={setView} products={catalogProducts} onOpenSeller={openSellerStorefront} />}
               </motion.div>
             </AnimatePresence>
           </React.Suspense>

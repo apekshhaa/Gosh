@@ -17,32 +17,32 @@ const FAQ_ITEMS: FaqItem[] = [
   {
     id: 'ship-cost',
     category: 'shipping',
-    question: 'How are shipping costs calculated?',
-    answer: 'We offer complimentary carbon-neutral shipping on all domestic orders exceeding ₹20,800. For smaller orders or international shipments, rates are dynamically calculated at checkout based on parcel weight and destination to ensure fair, transparent pricing.'
+    question: 'How are orders and shipping handled?',
+    answer: 'Orders are placed per seller so each shop can prepare and dispatch its items directly. Any applicable shipping, discount, and tax totals are shown in the checkout summary before you place an order.'
   },
   {
     id: 'ship-intl',
     category: 'shipping',
-    question: 'Do you ship internationally?',
-    answer: 'Yes, we ship globally using curated logistics partners committed to sustainable practices. Please note that international recipients are responsible for any applicable customs duties or import taxes levied by their local authorities.'
+    question: 'How do I track an order once it is placed?',
+    answer: 'Open Your Orders in your GOSH account to view order progress, courier details, and the tracking ID once the seller submits shipment information.'
   },
   {
     id: 'return-policy',
     category: 'returns',
-    question: 'What is your return policy?',
-    answer: 'Given the unique, secondhand nature of our garments, we accept returns within 14 days of delivery for store credit only. Garments must remain unworn, unwashed, and have the original GOSH archival tag securely attached.'
+    question: 'How do cancellations and order questions work?',
+    answer: 'Unpaid orders can be cancelled before payment or before the 20-minute inventory reservation expires. If you have questions about an item or an active order, reach out to GOSH support via WhatsApp before finalizing your purchase.'
   },
   {
     id: 'sizing-vintage',
     category: 'sizing',
-    question: 'How do you define sizing for vintage pieces?',
-    answer: 'Vintage sizing often differs drastically from modern standards. We provide exact flat measurements (chest, length, sleeve) for every garment in its listing description. We strongly advise comparing these measurements against a similar garment you already own rather than relying on the tag size.'
+    question: 'How is sizing listed for pre-loved garments?',
+    answer: 'Because sizing varies across brands and eras, sellers list the garment size along with condition notes and any available measurements. Reviewing the listed size and contacting us for extra details helps ensure the right fit.'
   },
   {
     id: 'auth-quality',
     category: 'quality',
-    question: 'How do you ensure the authenticity and quality of garments?',
-    answer: 'Every piece undergoes a rigorous, multi-point authentication and condition grading process by our in-house experts. Any minor flaws inherent to the garment\'s history are explicitly documented and photographed. We only accept items that meet our standard for "excellent" or "pristine" archival condition.'
+    question: 'How are listings reviewed on GOSH?',
+    answer: 'New and edited seller listings enter moderation review before appearing in the public collection. Each product card shows the seller-provided photos, condition grade, and shop details, and you can request additional angles via WhatsApp prior to ordering.'
   }
 ];
 
@@ -82,13 +82,13 @@ export default function FaqView({ setView }: FaqViewProps) {
         {/* Hero Section */}
         <div id="faq-hero" className="text-center max-w-3xl mb-16 w-full">
           <p className="font-mono text-[10px] tracking-[0.25em] text-luxury-gray uppercase mb-3 text-center">
-            Atelier Knowledge Base
+            GOSH Marketplace Guide
           </p>
           <h1 className="font-serif text-3xl leading-tight text-luxury-charcoal uppercase tracking-[0.05em] md:text-5xl mb-6">
-            Inquiries & Clarifications
+            Frequently Asked Questions
           </h1>
           <p className="font-sans text-sm leading-relaxed text-luxury-gray md:text-base mb-10 max-w-2xl mx-auto">
-            We believe in complete transparency regarding our curation process, shipping methods, and product lifecycle. Find detailed answers below.
+            Find clear answers on browsing pre-loved listings, sizing, seller-grouped orders, and tracking your delivery.
           </p>
 
           {/* Search bar */}
@@ -175,9 +175,9 @@ export default function FaqView({ setView }: FaqViewProps) {
             {/* General CTA assistance block */}
             <div className="bg-[#FAF9F6] border border-[#eae7e7] rounded-2xl p-6 md:p-8 flex flex-col md:flex-row justify-between items-center gap-6 mt-8">
               <div className="text-left space-y-1">
-                <h3 className="font-serif text-base text-luxury-charcoal uppercase tracking-wider font-semibold">Still need assistance?</h3>
+                <h3 className="font-serif text-base text-luxury-charcoal uppercase tracking-wider font-semibold">Still need help?</h3>
                 <p className="font-sans text-xs text-luxury-gray leading-relaxed">
-                  Our private client advisory and sustainable concierge team is standing by to resolve any highly specific inquiry.
+                  Have a question about sizing, photos, or an order? Reach out to the GOSH team directly.
                 </p>
               </div>
               <button
