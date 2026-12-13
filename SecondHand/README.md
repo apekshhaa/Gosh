@@ -1,25 +1,19 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
-</div>
+# GOSH — Second-Hand Marketplace
 
-# Run and deploy your AI Studio app
+GOSH is an editorial resale marketplace for second-hand clothing and accessories. Buyers can browse listings and seller storefronts; approved sellers manage listings in Seller Studio, and administrators review sellers and products.
 
-This contains everything you need to run your app locally.
+## Architecture
 
-View your app in AI Studio: https://ai.studio/apps/87729507-06df-4f93-8449-79c0f12ece53
+- **Frontend:** React, TypeScript, and Vite. Vite serves the storefront on port `3000`.
+- **Backend:** Node.js and Express with TypeScript in `server/`; the REST API listens on port `4000`.
+- **Database:** Mongoose and MongoDB. Hosted deployments target MongoDB Atlas; use a local replica set for full transaction-backed development.
+- **Tests:** Vitest for backend suites and Playwright for browser acceptance tests. The E2E API uses a disposable MongoDB Memory Server replica set.
 
-## Run Locally
+## Zero-cost development
 
-**Prerequisites:**  Node.js
+Keep development and tests on local/open-source tools or explicitly free tiers within their published limits. Do not enable paid plans, subscriptions, billable APIs, or live payments without explicit approval. Email uses the console transport by default, local image storage is available for development, and Cashfree payment/refund requests are disabled by default and sandbox-only. Never put secrets in Vite variables, commit `.env` files, or commit local seller uploads.
 
-
-1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
-   `npm run dev`
-
-## Marketplace API foundation (development)
+## Local development and marketplace foundation
 
 The storefront loads approved marketplace listings from the API and does not fall back to static starter data when the API is unavailable. Product cards label seller listings by shop and locally authored archive items as GOSH Archive. Public listings include the approved shop name, city/state, and approval-derived verified status; seller storefronts use `/seller/<shop-name>-<seller-id>` and show currently available approved listings. Cart and checkout group items by seller; checkout remains one seller per order to match the backend transaction rule. The API runs separately on port `4000`; Vite runs on port `3000`. The browser API base defaults to `http://localhost:4000/api/v1` and can be changed with the public `VITE_API_BASE_URL` setting. The server only accepts browser write requests whose `Origin` exactly matches `CLIENT_ORIGIN`; cookie authentication uses `credentials: include`, an HTTP-only SameSite=Strict cookie, and secure cookies in production. Deploy the frontend and API on the same site (although they may use different subdomains) for this strict-cookie setup; a cross-site deployment would require a separately reviewed cookie and CSRF configuration.
 
@@ -28,7 +22,7 @@ The storefront loads approved marketplace listings from the API and does not fal
 ```powershell
 npm install
 npm --prefix server install
-Copy-Item server/.env.example server/.env
+if (-not (Test-Path server/.env)) { Copy-Item server/.env.example server/.env }
 ```
 
 Set `JWT_SECRET` in `server/.env` to a random value of at least 32 characters. For example:
@@ -39,16 +33,22 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 
 Keep this file on the server side. Do not add API secrets to Vite variables such as `VITE_*`.
 
-### Start MongoDB locally
+### Start a local MongoDB replica set
 
-Install MongoDB Community Server and make `mongod` available on PATH. In a separate PowerShell window, start a local-only development database:
+Install MongoDB Community Server and `mongosh`, then start a local-only replica set in a separate PowerShell window:
 
 ```powershell
 New-Item -ItemType Directory -Force .data/mongo | Out-Null
-mongod --dbpath .data/mongo --bind_ip 127.0.0.1 --port 27017
+mongod --replSet rs0 --dbpath .data/mongo --bind_ip 127.0.0.1 --port 27017
 ```
 
-The development `MONGODB_URI` points at that local standalone database. Transaction-dependent suites use a separate Atlas replica-set URI in `MONGODB_TEST_URI`, with database name exactly `gosh_marketplace_test`; they do not fall back to `MONGODB_URI`. The test guard rejects a missing URI, a wrong database name, reuse of the exact application URI, or a server without transaction support. The transaction suites clear collections in the dedicated test database between cases, so never point this variable at production or data you need to keep. Unit-only suites use an in-memory database.
+Initialize it once from another PowerShell window:
+
+```powershell
+mongosh "mongodb://127.0.0.1:27017/admin" --eval "rs.initiate({_id: 'rs0', members: [{ _id: 0, host: '127.0.0.1:27017' }]})"
+```
+
+In `server/.env`, set `MONGODB_URI=mongodb://127.0.0.1:27017/gosh_marketplace?replicaSet=rs0`. The replica set supports local workflows that require multi-document transactions. Transaction-dependent backend suites use a separate replica-set URI in `MONGODB_TEST_URI`, with database name exactly `gosh_marketplace_test`; they do not fall back to `MONGODB_URI`. The test guard rejects a missing URI, a wrong database name, reuse of the exact application URI, or a server without transaction support. Those suites clear collections in the dedicated test database between cases, so never point this variable at production or data you need to keep. Unit-only suites use an in-memory database.
 
 ### Run the app and tests
 
@@ -102,9 +102,9 @@ The server records the configured `SELLER_AGREEMENT_VERSION` and acceptance time
 
 ### Orders and inventory foundation
 
-Order creation is available to authenticated buyer accounts. It accepts only product IDs, quantities, and optional selected sizes; all prices and totals are read from approved, available database listings. A request must include an `Idempotency-Key` header (8–128 letters, digits, `_`, `.`, or `-`). An order can contain one seller's products only. Item snapshots and paise totals are fixed at creation. Shipping, discount, and tax amounts are explicit and currently zero. Orders start with `paymentStatus: unpaid`; there is no payment collection or confirmation flow.
+Order creation is available to authenticated buyer accounts. It accepts only product IDs, quantities, and optional selected sizes; all prices and totals are read from approved, available database listings. A request must include an `Idempotency-Key` header (8–128 letters, digits, `_`, `.`, or `-`). An order can contain one seller's products only. Item snapshots and paise totals are fixed at creation. Shipping, discount, and tax amounts are explicit and currently zero. Orders start with `paymentStatus: unpaid`; a Cashfree sandbox payment-attempt flow exists but remains disabled by default.
 
-The local MongoDB used in development is standalone (`setName` was absent from the MongoDB `hello` response), so multi-document transactions are not supported. Stock is conditionally decremented with atomic MongoDB updates and restored if ordinary order persistence fails. This prevents overselling under concurrent requests. A process or machine failure between stock decrement and order persistence can leave inventory reserved; production deployments should use a replica set and a transaction-backed reservation workflow before relying on orders operationally.
+The local replica set described above supports multi-document transactions. A standalone MongoDB instance does not, and workflows requiring transactions fail closed on that topology. Transaction-dependent backend suites use a separate, dedicated Atlas replica-set URI in `MONGODB_TEST_URI`; they do not fall back to `MONGODB_URI`.
 
 | Method | Endpoint | Access |
 | --- | --- | --- |
@@ -116,22 +116,23 @@ The local MongoDB used in development is standalone (`setName` was absent from t
 | `GET` | `/api/v1/orders/admin?page=1&limit=25&status=pending_fulfillment` | Admin; order oversight list |
 | `PATCH` | `/api/v1/orders/admin/:id/status` | Admin; valid forward fulfillment transition with a required audit reason; cannot set payment status |
 
-The storefront adds `/orders` and `/orders/:id` for buyer order history and detail. Seller Studio displays only that seller's orders and offers sequential fulfillment updates. Existing local cart, WhatsApp inquiry, static catalog, and wishlist remain unchanged; they do not submit an order or collect payment.
+The storefront adds `/orders` and `/orders/:id` for buyer order history and detail. Seller Studio displays only that seller's orders and offers sequential fulfillment updates. Cart and wishlist data remain browser-local; do not treat them as committed orders. Payment initiation remains disabled by default.
 
 Authentication uses `POST /api/v1/auth/login` with `email` and `password`. Login passwords are validated for presence and maximum length rather than reusing the registration minimum length. Validation failures distinguish missing email/password from invalid credentials. Successful login sets an HTTP-only, SameSite session cookie, and unsafe browser requests require the configured `CLIENT_ORIGIN`.
 
-### Payment and commission foundation (not live)
+### Payment, refunds, and settlement reconciliation (sandbox only)
 
-The provider assessment is in [`docs/PAYMENT_PROVIDER_ASSESSMENT.md`](docs/PAYMENT_PROVIDER_ASSESSMENT.md). Cashfree Easy Split is the conditional recommendation, subject to merchant eligibility, legal review, seller KYC/onboarding, provider approval, and written confirmation of the permitted funds flow and settlement timing. The backend contains a sandbox-only Cashfree adapter for session creation and provider-side payment/order lookup, but sandbox credentials are not configured and the integration has not been verified against a Cashfree sandbox account. Payment initiation is disabled by default and fails closed with HTTP 503 unless all sandbox settings are explicitly configured. No frontend claims payment is available, and no payment is marked paid except after webhook signature verification and matching provider-side confirmation.
+The provider assessment is in [`docs/PAYMENT_PROVIDER_ASSESSMENT.md`](docs/PAYMENT_PROVIDER_ASSESSMENT.md). Cashfree Easy Split remains conditional on merchant eligibility, legal review, seller KYC/onboarding, provider approval, and written confirmation of the permitted funds flow and settlement timing. The adapter uses sandbox endpoints only. `PAYMENTS_ENABLED=false` by default, and production configuration rejects enabling payment execution. Payment state changes require a valid raw-body webhook signature and matching provider confirmation.
 
-The commission snapshot applies a 5% seller-only commission to `itemSubtotalPaise - discountsPaise`, rounded to the nearest paise with exact half-paise ties rounded up. The seller receives the remaining 95% before other separately applicable deductions. Buyers pay 0% marketplace commission. Shipping and taxes are outside the commission basis. The order stores the rate, eligible basis, seller commission, buyer fee, and seller share immutably for reconciliation. Historical orders retain their original commission snapshots, including records created under the previous 20% policy. Refund allocation, provider-confirmed seller settlements, vendor onboarding, and settlement event ingestion are not implemented; there is no internal wallet and no escrow representation.
+The commission snapshot applies a 5% seller-only commission to `itemSubtotalPaise - discountsPaise`, rounded to the nearest paise with exact half-paise ties rounded up. The seller receives the remaining 95% before other separately applicable deductions. Buyers pay 0% marketplace commission. Shipping and taxes are outside the commission basis. Order commission values are immutable reconciliation snapshots; historical orders retain their original values, including records created under the previous 20% policy. Signed Cashfree refund webhooks are processed idempotently; transaction-wise settlement events are matched to captured payments, orders, and any existing payout ledger record. These events do not mark a seller payout as transferred. Easy Split vendor onboarding and split-refund adjustments are not implemented; there is no internal wallet or escrow representation.
 
 | Method | Endpoint | Access |
 | --- | --- | --- |
 | `POST` | `/api/v1/orders/:id/payment-attempts` | Buyer who owns the order; requires `Idempotency-Key`; sandbox adapter only, disabled unless explicitly configured |
+| `POST` | `/api/v1/admin/orders/:id/refunds` | Admin; requires `Idempotency-Key`; sandbox refund request only |
 | `POST` | `/api/v1/payments/webhooks/cashfree` | Provider callback; raw-body HMAC signature required; only matches an existing payment attempt |
 
-Payment states are separate from fulfillment (`unpaid`, `pending`, `authorized`, `paid`, `failed`, `expired`, `partially_refunded`, `refunded`). Sellers and admins cannot advance fulfillment unless the order is verified as paid; they cannot set payment status. Tests use locally generated HMAC fixtures and do not count as provider sandbox verification. Set `PAYMENT_PROVIDER=cashfree`, `CASHFREE_ENVIRONMENT=sandbox`, `CASHFREE_SANDBOX_ENABLED=true`, credentials, and `CASHFREE_NOTIFY_URL` only in the server environment after sandbox access is available; never use `VITE_` variables for these values. Live payment is not implemented or enabled. Refund initiation and provider settlement-event ingestion are not implemented; reconciliation lists captured-payment events but does not claim seller settlement.
+Payment states are separate from fulfillment (`unpaid`, `pending`, `authorized`, `paid`, `failed`, `expired`, `partially_refunded`, `refunded`). Sellers and admins cannot advance fulfillment unless the order is verified as paid; they cannot directly set payment status. Tests use locally generated HMAC fixtures and mocked HTTP; they do not count as provider sandbox verification. Sandbox use requires `PAYMENTS_ENABLED=true`, `PAYMENT_PROVIDER=cashfree`, `CASHFREE_ENVIRONMENT=sandbox`, `CASHFREE_SANDBOX_ENABLED=true`, credentials, and `CASHFREE_NOTIFY_URL` in the server environment. Never expose provider credentials through `VITE_` variables. Live payments and real seller payouts are not implemented or enabled.
 
 ### Delivery and seller settlement ledger
 
@@ -139,7 +140,7 @@ Sellers submit courier name, tracking ID and shipment date for paid orders. Ship
 
 Payout eligibility requires confirmed payment, submitted shipment, independent delivery verification, no cancellation/refund/dispute, and immutable 5% commission and 95% seller earnings snapshots. A payout record is persisted uniquely per order and stores integer-paise product subtotal, commission, net earnings, status, idempotency key, provider details and timestamps. Payout execution is provider-neutral and disabled: it never transfers money or marks a payout paid. The mock provider is test-only. Only trusted provider confirmation may complete a real payout in the future.
 
-Inventory reservations and order persistence now run in a MongoDB transaction, with an expiry worker that reconciles pending Cashfree sandbox orders before releasing stock and an idempotent transaction-backed buyer cancellation path for eligible unpaid orders. The current local MongoDB is standalone and cannot provide multi-document transactions: order creation and recovery therefore fail closed, and transaction-backed order tests cannot pass on this topology. The worker deliberately keeps reservations when provider state is ambiguous. Use a MongoDB replica set and run the full transaction test suite before relying on this behavior. Live sales remain disabled; production recovery, payment, refund, settlement, backup, monitoring, and operational procedures are not yet verified or complete.
+Inventory reservations and order persistence run in a MongoDB transaction, with an expiry worker that reconciles pending Cashfree sandbox orders before releasing stock and an idempotent transaction-backed buyer cancellation path for eligible unpaid orders. The worker deliberately keeps reservations when provider state is ambiguous. Live sales remain disabled; production recovery, payment, refund, settlement, backup, monitoring, and operational procedures have not been verified as production-ready.
 
 Unit-only suites use in-memory MongoDB instances and do not need a database URI. Run them explicitly:
 
@@ -199,7 +200,7 @@ To replace the administrator with an existing account, set `ADMIN_REPLACE_EXISTI
 
 ### Operations and account lifecycle
 
-The [backup and restore runbook](docs/BACKUP_RESTORE_RUNBOOK.md) describes an administrator-run encrypted logical backup and isolated restore drill. It has not been executed against production; approve storage, retention, RPO/RTO and access controls before relying on it. The [account lifecycle requirements](docs/ACCOUNT_LIFECYCLE_REQUIREMENTS.md) document verification, recovery, deletion and retention work that remains before launch. See the [production readiness audit](docs/PRODUCTION_READINESS_AUDIT.md) for deployment, monitoring and financial limitations.
+Email verification, password recovery, and self-service account closure are implemented under `/api/v1/auth`; closure is blocked while qualifying orders, payouts, adjustments, or seller listings remain unresolved. The [account lifecycle requirements](docs/ACCOUNT_LIFECYCLE_REQUIREMENTS.md) document the policy and retention requirements. The [backup and restore runbook](docs/BACKUP_RESTORE_RUNBOOK.md) describes an administrator-run encrypted logical backup and isolated restore drill. It has not been executed against production; approve storage, retention, RPO/RTO and access controls before relying on it. See the [production readiness audit](docs/PRODUCTION_READINESS_AUDIT.md) for deployment, monitoring and financial limitations.
 
 `/api/v1/health` is liveness. `/api/v1/health/ready` requires a reachable transaction-capable replica set and a recent successful inventory recovery worker run. Neither endpoint replaces deployment-level alerting or a restore drill.
 

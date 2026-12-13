@@ -192,7 +192,7 @@ describe('payment foundation', () => {
 
   it('uses the sandbox refund endpoint and validates provider confirmation fields', async () => {
     env.PAYMENTS_ENABLED = true;
-    const fetchMock = vi.fn(async () => new Response(JSON.stringify({
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL) => new Response(JSON.stringify({
       cf_refund_id: 'cf-refund-provider-test',
       cf_payment_id: 'cf-payment-provider-test',
       order_id: 'provider-order-test',

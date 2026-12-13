@@ -86,19 +86,19 @@ test('registration, account session, login/logout, wishlist and cart navigation'
   await page.goto('/register');
   await page.getByLabel('Name').fill('Browser Buyer');
   await page.getByLabel('Email').fill('seller@browser.test');
-  await page.getByLabel('Password').fill('BrowserTest!2026');
+  await page.locator('input[type="password"]').fill('BrowserTest!2026');
   await page.getByRole('button', { name: 'Create buyer account' }).click();
   await expect(page.getByRole('alert')).toBeVisible();
   await page.getByLabel('Email').fill(email);
-  await page.getByLabel('Password').fill('BrowserTest!2026');
+  await page.locator('input[type="password"]').fill('BrowserTest!2026');
   await page.getByRole('button', { name: 'Create buyer account' }).click();
   await expect(page).toHaveURL('/account');
-  await expect(page.getByText(email)).toBeVisible();
+  await expect(page.getByText(email, { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Sign out' }).click();
   await expect(page).toHaveURL('/');
   await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Sign in' }).click();
   await page.getByLabel('Email').fill(email);
-  await page.getByLabel('Password').fill('BrowserTest!2026');
+  await page.locator('input[type="password"]').fill('BrowserTest!2026');
   await page.locator('#main-content').getByRole('button', { name: 'Sign in' }).click();
   await expect(page).toHaveURL('/account');
 
@@ -113,7 +113,7 @@ test('registration, account session, login/logout, wishlist and cart navigation'
 test('seller studio navigation and mobile navigation dialog', async ({ page }) => {
   await page.goto('/login');
   await page.getByLabel('Email').fill('seller@browser.test');
-  await page.getByLabel('Password').fill('BrowserTest!2026');
+  await page.locator('input[type="password"]').fill('BrowserTest!2026');
   await page.locator('#main-content').getByRole('button', { name: 'Sign in' }).click();
   await expect(page).toHaveURL('/account');
   await page.getByRole('button', { name: /Sell with GOSH/ }).first().click();
@@ -139,7 +139,7 @@ test('seller uploads a photo, displays it, and keeps it when editing without a r
   try {
     await page.goto('/login');
     await page.getByLabel('Email').fill('seller@browser.test');
-    await page.getByLabel('Password').fill('BrowserTest!2026');
+    await page.locator('input[type="password"]').fill('BrowserTest!2026');
     await page.locator('#main-content').getByRole('button', { name: 'Sign in' }).click();
     await expect(page).toHaveURL('/account');
     await page.goto('/seller');
