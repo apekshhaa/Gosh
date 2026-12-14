@@ -18,6 +18,8 @@ services:
         value: disabled
       - key: PAYMENTS_ENABLED
         value: "false"
+      - key: PLATFORM_FEE_PERCENT
+        value: "5"
       - key: IMAGE_STORAGE_PROVIDER
         value: supabase
       - key: SMTP_SECURE
@@ -27,6 +29,8 @@ services:
       - key: MONGODB_URI
         sync: false
       - key: CLIENT_ORIGIN
+        sync: false
+      - key: PLATFORM_WHATSAPP_NUMBER
         sync: false
       - key: JWT_SECRET
         sync: false

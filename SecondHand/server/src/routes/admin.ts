@@ -9,7 +9,7 @@ import { Product } from '../models/Product.js';
 import { FinancialEvent } from '../models/FinancialEvent.js';
 import { Order } from '../models/Order.js';
 import { PaymentAttempt } from '../models/PaymentAttempt.js';
-import { SELLER_COMMISSION_BPS, SELLER_SHARE_BPS, BUYER_MARKETPLACE_FEE_BPS } from '../payments/commission.js';
+import { BUYER_MARKETPLACE_FEE_BPS, getPlatformFeeRateBps } from '../payments/commission.js';
 import { Shipment } from '../models/Shipment.js';
 import { DeliveryVerification } from '../models/DeliveryVerification.js';
 import { Payout } from '../models/Payout.js';
@@ -44,6 +44,7 @@ const deliveryVerifySchema = z.object({ trackingReference: z.string().trim().min
 const disputeSchema = z.object({ status: z.enum(['open', 'resolved']), reason: z.string().trim().min(5).max(1000) }).strict();
 const refundSchema = z.object({ kind: z.enum(['refund', 'partial_refund']), refundAmountPaise: z.number().int().safe().min(0).max(1_000_000_000), reason: z.string().trim().min(5).max(1000) }).strict();
 const providerRefundSchema = z.object({ amountPaise: z.number().int().safe().min(1).max(1_000_000_000), reason: z.string().trim().min(5).max(100) }).strict();
+const manualPaymentSchema = z.object({ reference: z.string().trim().min(3).max(200), evidence: z.string().trim().min(5).max(1000) }).strict();
 
 adminRouter.get('/overview', ...adminOnly, asyncHandler(async (_req, res) => {
   const [users, sellers, products, orders, pendingApplications, pendingProducts, unpaidOrders, paymentAttempts, finance] = await Promise.all([
@@ -53,7 +54,7 @@ adminRouter.get('/overview', ...adminOnly, asyncHandler(async (_req, res) => {
     FinancialEvent.aggregate([{ $group: { _id: null, capturedPaise: { $sum: { $cond: [{ $eq: ['$kind', 'payment_captured'] }, '$amountPaise', 0] } }, platformCommissionPaise: { $sum: '$platformCommissionPaise' }, sellerSharePaise: { $sum: '$sellerSharePaise' } } }]),
   ]);
   const totals = finance[0] || { capturedPaise: 0, platformCommissionPaise: 0, sellerSharePaise: 0 };
-  res.json({ counts: { users, sellers, products, orders, pendingApplications, pendingProducts, unpaidOrders, paymentAttempts }, finance: { capturedPaise: totals.capturedPaise, platformCommissionPaise: totals.platformCommissionPaise, sellerCommissionPaise: totals.platformCommissionPaise, sellerSharePaise: totals.sellerSharePaise, commissionRateBps: SELLER_COMMISSION_BPS, sellerShareRateBps: SELLER_SHARE_BPS, buyerMarketplaceFeePaise: BUYER_MARKETPLACE_FEE_BPS }, paymentProvider: 'disabled' });
+  res.json({ counts: { users, sellers, products, orders, pendingApplications, pendingProducts, unpaidOrders, paymentAttempts }, finance: { capturedPaise: totals.capturedPaise, platformCommissionPaise: totals.platformCommissionPaise, sellerCommissionPaise: totals.platformCommissionPaise, sellerSharePaise: totals.sellerSharePaise, commissionRateBps: getPlatformFeeRateBps(), sellerShareRateBps: 10_000 - getPlatformFeeRateBps(), buyerMarketplaceFeePaise: BUYER_MARKETPLACE_FEE_BPS }, paymentProvider: 'disabled', manualPaymentVerification: true });
 }));
 
 adminRouter.get('/settlement/overview', ...adminOnly, asyncHandler(async (_req, res) => {
@@ -78,7 +79,49 @@ adminRouter.get('/payouts', ...adminOnly, asyncHandler(async (req, res) => {
     Payout.find().sort({ createdAt: -1 }).skip((query.page - 1) * query.limit).limit(query.limit).populate('order', 'orderNumber status paymentStatus disputeStatus').populate('seller', 'name email'),
     Payout.countDocuments(),
   ]);
-  res.json({ payouts, page: query.page, limit: query.limit, total, provider: 'disabled' });
+  res.json({ payouts, page: query.page, limit: query.limit, total, provider: 'disabled', manualSettlementEnabled: true });
+}));
+
+adminRouter.post('/orders/:id/payment/verify-manual', ...adminOnly, adminActionLimiter, asyncHandler(async (req, res) => {
+  const id = idSchema.parse(req.params.id);
+  const input = manualPaymentSchema.parse(req.body);
+  const order = await inTransaction(async (session) => {
+    const now = new Date();
+    const current = await Order.findById(id).session(session);
+    if (!current) throw Object.assign(new Error('Order not found'), { status: 404 });
+    if (current.paymentStatus !== 'unpaid' || current.status !== 'pending_fulfillment' ||
+        current.inventoryReleasedAt || current.reservationExpiresAt <= now) {
+      throw Object.assign(new Error('Only unpaid orders with an active inventory reservation can be verified'), { status: 409 });
+    }
+    const activeAttempt = await PaymentAttempt.exists({ order: current._id }).session(session);
+    if (activeAttempt) throw Object.assign(new Error('A provider payment attempt exists; reconcile it before manual verification'), { status: 409 });
+    const updated = await Order.findOneAndUpdate(
+      { _id: current._id, paymentStatus: 'unpaid', status: 'pending_fulfillment', inventoryReleasedAt: null, reservationExpiresAt: { $gt: now } },
+      {
+        $set: {
+          paymentStatus: 'paid',
+          manualPaymentReference: input.reference,
+          manualPaymentEvidence: input.evidence,
+          manualPaymentVerifiedAt: now,
+          manualPaymentVerifiedBy: req.authUser!.id,
+        },
+        $push: {
+          statusHistory: {
+            actor: req.authUser!.id,
+            action: 'admin_payment_verification',
+            fromStatus: 'unpaid',
+            toStatus: 'paid',
+            reason: `Manual UPI payment verified. Reference: ${input.reference}`,
+            at: now,
+          },
+        },
+      },
+      { new: true, runValidators: true, session },
+    );
+    if (!updated) throw Object.assign(new Error('Order changed; refresh and verify its current payment state'), { status: 409 });
+    return updated;
+  });
+  res.json({ order });
 }));
 
 adminRouter.get('/orders/:id/delivery', ...adminOnly, asyncHandler(async (req, res) => {
@@ -92,6 +135,38 @@ adminRouter.get('/orders/:id/delivery', ...adminOnly, asyncHandler(async (req, r
   ]);
   if (!order) { res.status(404).json({ error: 'Order not found' }); return; }
   res.json({ order, shipment: shipment ?? null, trustedVerification: verification ?? null, buyerAcknowledgement: acknowledgement ?? null, payout: payout ?? null, buyerAcknowledgementNotTrustedVerification: true });
+}));
+
+adminRouter.post('/orders/:id/payout/settle', ...adminOnly, adminActionLimiter, asyncHandler(async (req, res) => {
+  const id = idSchema.parse(req.params.id);
+  const input = manualPaymentSchema.parse(req.body);
+  const result = await inTransaction(async (session) => {
+    const order = await Order.findById(id).session(session);
+    if (!order) throw Object.assign(new Error('Order not found'), { status: 404 });
+    if (order.status !== 'delivered' || order.paymentStatus !== 'paid' || order.disputeStatus === 'open' || order.sellerPayoutStatus === 'settled') {
+      throw Object.assign(new Error('Only paid, delivered, undisputed orders with a pending seller payout can be settled'), { status: 409 });
+    }
+    const payout = await ensurePayoutRecord(order, session);
+    if (!payout || payout.status !== 'eligible' || payout.providerName !== 'disabled') {
+      throw Object.assign(new Error('Seller payout is not eligible for manual settlement'), { status: 409 });
+    }
+    const now = new Date();
+    payout.providerName = 'manual_upi';
+    payout.providerReference = input.reference;
+    payout.manualSettlementEvidence = input.evidence;
+    payout.status = 'paid';
+    payout.completedAt = now;
+    payout.history.push({ status: 'paid', providerReference: input.reference, actor: req.authUser!.id, at: now });
+    await payout.save({ session });
+    const updatedOrder = await Order.findOneAndUpdate(
+      { _id: order._id, status: 'delivered', paymentStatus: 'paid', disputeStatus: { $ne: 'open' }, sellerPayoutStatus: { $ne: 'settled' } },
+      { $set: { sellerPayoutStatus: 'settled', sellerPayoutSettledAt: now } },
+      { new: true, runValidators: true, session },
+    );
+    if (!updatedOrder) throw Object.assign(new Error('Order changed; refresh and verify its payout state'), { status: 409 });
+    return { order: updatedOrder, payout };
+  });
+  res.json({ order: result.order, payout: result.payout, provider: 'manual_upi' });
 }));
 
 adminRouter.post('/orders/:id/delivery/verify', ...adminOnly, adminActionLimiter, asyncHandler(async (req, res) => {

@@ -41,15 +41,15 @@ afterEach(() => {
 
 describe('payment foundation', () => {
   it('calculates 5% seller-only shares in paise with half-up rounding and discounts', () => {
-    expect(calculateCommission(100000)).toMatchObject({ rateBps: 500, eligibleSubtotalPaise: 100000, sellerCommissionPaise: 5000, sellerSharePaise: 95000, buyerMarketplaceFeePaise: 0, platformCommissionPaise: 5000 });
-    expect(calculateCommission(99900)).toMatchObject({ rateBps: 500, eligibleSubtotalPaise: 99900, sellerCommissionPaise: 4995, sellerSharePaise: 94905, buyerMarketplaceFeePaise: 0 });
-    expect(calculateCommission(10)).toMatchObject({ sellerCommissionPaise: 1, sellerSharePaise: 9, buyerMarketplaceFeePaise: 0 });
-    expect(calculateCommission(100100, 100)).toMatchObject({ eligibleSubtotalPaise: 100000, sellerCommissionPaise: 5000, sellerSharePaise: 95000, buyerMarketplaceFeePaise: 0 });
+    expect(calculateCommission(100000, 0, 500)).toMatchObject({ rateBps: 500, eligibleSubtotalPaise: 100000, sellerCommissionPaise: 5000, sellerSharePaise: 95000, buyerMarketplaceFeePaise: 0, platformCommissionPaise: 5000 });
+    expect(calculateCommission(99900, 0, 500)).toMatchObject({ rateBps: 500, eligibleSubtotalPaise: 99900, sellerCommissionPaise: 4995, sellerSharePaise: 94905, buyerMarketplaceFeePaise: 0 });
+    expect(calculateCommission(10, 0, 500)).toMatchObject({ sellerCommissionPaise: 1, sellerSharePaise: 9, buyerMarketplaceFeePaise: 0 });
+    expect(calculateCommission(100100, 100, 500)).toMatchObject({ eligibleSubtotalPaise: 100000, sellerCommissionPaise: 5000, sellerSharePaise: 95000, buyerMarketplaceFeePaise: 0 });
     expect(() => calculateCommission(10, 11)).toThrow(RangeError);
   });
 
   it('excludes shipping and taxes because they are not part of the commission basis', () => {
-    const result = calculateCommission(100000);
+    const result = calculateCommission(100000, 0, 500);
     expect(result).toMatchObject({ eligibleSubtotalPaise: 100000, sellerCommissionPaise: 5000, sellerSharePaise: 95000, buyerMarketplaceFeePaise: 0 });
   });
 

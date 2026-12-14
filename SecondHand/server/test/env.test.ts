@@ -61,4 +61,17 @@ describe('production environment validation', () => {
     expect(envSchema.safeParse({ ...productionEnv, SUPABASE_URL: 'http://gosh-project.supabase.co' }).success).toBe(false);
     expect(envSchema.safeParse({ ...productionEnv, SUPABASE_URL: 'https://gosh-project.supabase.co/storage' }).success).toBe(false);
   });
+
+  it('validates the public WhatsApp contact and bounded platform fee', () => {
+    const defaults = envSchema.safeParse(productionEnv);
+    expect(defaults.success).toBe(true);
+    if (defaults.success) expect(defaults.data.PLATFORM_FEE_PERCENT).toBe(5);
+    expect(envSchema.safeParse({ ...productionEnv, PLATFORM_FEE_PERCENT: '0' }).success).toBe(true);
+    expect(envSchema.safeParse({ ...productionEnv, PLATFORM_FEE_PERCENT: '50' }).success).toBe(true);
+    expect(envSchema.safeParse({ ...productionEnv, PLATFORM_WHATSAPP_NUMBER: '12345678', PLATFORM_FEE_PERCENT: '12.5' }).success).toBe(true);
+    expect(envSchema.safeParse({ ...productionEnv, PLATFORM_WHATSAPP_NUMBER: '+919876543210' }).success).toBe(false);
+    expect(envSchema.safeParse({ ...productionEnv, PLATFORM_WHATSAPP_NUMBER: '1234' }).success).toBe(false);
+    expect(envSchema.safeParse({ ...productionEnv, PLATFORM_FEE_PERCENT: '50.01' }).success).toBe(false);
+    expect(envSchema.safeParse({ ...productionEnv, PLATFORM_FEE_PERCENT: '5.555' }).success).toBe(false);
+  });
 });

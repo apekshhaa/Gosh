@@ -3,6 +3,7 @@ import type { FormEvent } from 'react';
 import { AlertCircle, CheckCircle2, Package, Truck, X } from 'lucide-react';
 import { resolveProductImageUrl } from '../api/products';
 import { formatINR } from '../utils/currency';
+import { getOrderFinancialSnapshot } from '../utils/orderFinance';
 import ProductImage from './ProductImage';
 import {
   formatDateTime,
@@ -28,6 +29,11 @@ export type SellerOrder = {
   taxesPaise?: number;
   totalPaise: number;
   commissionRateBps: number;
+  platformFeePercent?: number;
+  platformFeeAmountPaise?: number;
+  sellerPayoutAmountPaise?: number;
+  sellerPayoutStatus?: string;
+  sellerPayoutSettledAt?: string;
   commissionBasisPaise: number;
   sellerCommissionPaise?: number;
   platformCommissionPaise: number;
@@ -586,6 +592,7 @@ function PayoutBreakdownCard({
   payout?: SellerPayout;
   payoutProviderEnabled: boolean;
 }) {
+  const financial = getOrderFinancialSnapshot(order);
   const hasSnapshot =
     typeof order.commissionBasisPaise === 'number' &&
     typeof order.sellerSharePaise === 'number' &&
@@ -598,21 +605,18 @@ function PayoutBreakdownCard({
       ? order.commissionBasisPaise
       : Math.max(0, order.itemSubtotalPaise - (order.discountsPaise || 0));
 
-  const rateBps = payout ? payout.commissionRateBps : hasSnapshot ? order.commissionRateBps : 500;
-  const ratePercent = rateBps / 100;
-  const sellerPercent = (10_000 - rateBps) / 100;
+  const ratePercent = financial.platformFeePercent;
+  const sellerPercent = 100 - ratePercent;
 
-  const commissionPaise = payout
-    ? payout.commissionAmountPaise
-    : hasSnapshot
-      ? order.sellerCommissionPaise ?? order.platformCommissionPaise
-      : Math.round((basisPaise * 500) / 10_000);
+  const commissionPaise =
+    order.platformFeeAmountPaise ??
+    payout?.commissionAmountPaise ??
+    financial.platformFeeAmountPaise;
 
-  const sellerSharePaise = payout
-    ? payout.sellerNetPaise
-    : hasSnapshot
-      ? order.sellerSharePaise
-      : basisPaise - commissionPaise;
+  const sellerSharePaise =
+    order.sellerPayoutAmountPaise ??
+    payout?.sellerNetPaise ??
+    financial.sellerPayoutAmountPaise;
 
   const isRefunded = order.paymentStatus === 'refunded' || order.paymentStatus === 'partially_refunded';
   const isCancelled = order.status === 'cancelled';
@@ -653,7 +657,7 @@ function PayoutBreakdownCard({
 
       <dl className="mt-3 space-y-2 text-xs">
         <div className="flex justify-between gap-3">
-          <dt className="text-luxury-gray">Order total (buyer paid)</dt>
+          <dt className="text-luxury-gray">Order total</dt>
           <dd className="font-mono">{formatINR(order.totalPaise / 100, true)}</dd>
         </div>
         <div className="flex justify-between gap-3">
@@ -661,12 +665,12 @@ function PayoutBreakdownCard({
           <dd className="font-mono">{formatINR(basisPaise / 100, true)}</dd>
         </div>
         <div className="flex justify-between gap-3">
-          <dt className="text-luxury-gray">Platform commission ({ratePercent}%)</dt>
+          <dt className="text-luxury-gray">Platform fee ({ratePercent}%)</dt>
           <dd className="font-mono">−{formatINR(commissionPaise / 100, true)}</dd>
         </div>
         <div className="flex justify-between gap-3">
           <dt className="text-luxury-gray">
-            Seller share ({sellerPercent}%){!authoritative ? ' (est.)' : ''}
+            Net seller payout ({sellerPercent}%){!authoritative ? ' (est.)' : ''}
           </dt>
           <dd className="font-mono">{formatINR(sellerSharePaise / 100, true)}</dd>
         </div>
@@ -687,6 +691,10 @@ function PayoutBreakdownCard({
           <dd className="font-mono">{finalPayoutDisplay}</dd>
         </div>
         <div className="flex justify-between gap-3 pt-1">
+          <dt className="text-luxury-gray">Seller payout status</dt>
+          <dd className="text-right font-medium">{financial.sellerPayoutStatus === 'settled' ? 'Settled' : 'Pending'}</dd>
+        </div>
+        <div className="flex justify-between gap-3 pt-1">
           <dt className="text-luxury-gray">Payout status</dt>
           <dd className="inline-flex items-center gap-1 text-right font-medium">
             {payout?.status === 'paid' && <CheckCircle2 className="h-3.5 w-3.5 text-emerald-800" aria-hidden="true" />}
@@ -705,9 +713,14 @@ function PayoutBreakdownCard({
           Completed {formatDateTime(payout.completedAt)}
         </p>
       )}
-      {!payoutProviderEnabled && (
+      {!payoutProviderEnabled && payout?.providerName !== 'manual_upi' && (
         <p className="mt-2.5 border-t border-luxury-border/70 pt-2 text-[11px] leading-4 text-luxury-gray">
-          Payout execution is currently disabled; figures shown above do not represent money transferred. Shipping and taxes are excluded from commission calculations.
+          Automated provider payouts are disabled; pending and eligible records do not represent money transferred. Shipping and taxes are excluded from commission calculations.
+        </p>
+      )}
+      {payout?.providerName === 'manual_upi' && payout.status === 'paid' && (
+        <p className="mt-2.5 border-t border-luxury-border/70 pt-2 text-[11px] leading-4 text-luxury-gray">
+          This transfer was manually recorded by GOSH. Automated provider payouts remain disabled.
         </p>
       )}
     </aside>

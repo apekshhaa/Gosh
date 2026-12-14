@@ -189,7 +189,7 @@ No `npm audit fix`, `npm audit fix --force`, live payment setting, or major depe
 | Financial reconciliation | **PARTIALLY IMPLEMENTED** | Captured-payment aggregation exists; settlement/refund/provider-fee reconciliation does not |
 | Live payments | **BLOCKED BY DESIGN** | `PAYMENT_PROVIDER=disabled` and sandbox checks are required; no live endpoint is exposed |
 
-The current marketplace commission policy is 5% of the discounted product subtotal, charged entirely to the seller, with 95% seller earnings and a 0% buyer marketplace fee. Shipping, taxes, and separately calculated charges are excluded from the commission basis. New orders store `commissionRateBps: 500`, the immutable commission basis and amounts, and the zero buyer fee. Existing orders keep their original immutable snapshots, including historical 20%/80% records; dashboard and reconciliation views identify snapshot values rather than silently rewriting history.
+The default marketplace commission policy is a 5% platform fee on the discounted product subtotal, configurable from 0% to 50% and charged to the seller; buyers pay a 0% marketplace fee. New orders store the configured percentage, integer-paise fee and net-payout snapshots, and the commission basis. Existing orders keep their original immutable snapshots, including historical 20%/80% records; dashboard and reconciliation views identify snapshot values rather than silently rewriting history. Admins can verify manual UPI payment with a reference/evidence and can record a manual payout only after trusted delivery verification; automated payment and payout providers remain disabled by default.
 
 ### Testing and deployment
 

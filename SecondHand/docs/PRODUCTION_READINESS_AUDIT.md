@@ -59,9 +59,9 @@ Repository evidence does not reveal the values configured in Vercel, Render, Mon
 
 ## Financial safety
 
-- New orders snapshot a 500 basis-point seller commission, seller net equal to 95% of the eligible discounted merchandise subtotal, and zero buyer marketplace fee. Shipping and taxes are outside the commission basis.
+- New orders snapshot the configured 0-50% platform fee (default 500 basis points), the resulting integer-paise seller payout, and zero buyer marketplace fee. Shipping and taxes are outside the commission basis.
 - Historical order commission fields are immutable schema snapshots and are not rewritten by current order calculations. Tests include historical commission cases, but database-wide production history was not inspected.
-- `.env.example` sets `PAYMENTS_ENABLED=false` and `PAYMENT_PROVIDER=disabled`; production environment validation rejects payment execution. The Cashfree adapter contains sandbox-only endpoints, so do not enable sandbox settings in production as a shortcut to live payments. Payout routes remain disabled and no real payout adapter is wired.
+- `.env.example` sets `PAYMENTS_ENABLED=false` and `PAYMENT_PROVIDER=disabled`; production environment validation rejects automated payment execution. The Cashfree adapter contains sandbox-only endpoints, so do not enable sandbox settings in production as a shortcut to live payments. Admins can record manually verified UPI payments and manually completed seller transfers with evidence; automated provider payouts remain disabled and these actions require reviewed operational controls.
 - The separate admin refund-accounting endpoint does not call a refund provider. Sandbox refund confirmations can create post-payout recovery obligations in the accounting ledger, but no provider payout recovery is performed. Manual refund and payout recovery procedures remain necessary.
 
 ## Checks run

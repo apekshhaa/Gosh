@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, CheckCircle2, PackageCheck, RotateCcw, Truck, X, XCircle } from 'lucide-react';
 import { apiRequest } from '../api/client';
+import { getPublicConfig, type PublicConfig } from '../api/publicConfig';
 import { resolveProductImageUrl } from '../api/products';
 import type { Product, ViewState } from '../types';
 import { formatINR } from '../utils/currency';
+import { getOrderFinancialSnapshot } from '../utils/orderFinance';
 import { getSellerSlug } from '../utils/sellers';
 import ProductImage from './ProductImage';
 import {
@@ -37,6 +39,11 @@ export type BuyerOrder = {
   taxesPaise: number;
   totalPaise: number;
   commissionRateBps: number;
+  platformFeePercent?: number;
+  platformFeeAmountPaise?: number;
+  sellerPayoutAmountPaise?: number;
+  sellerPayoutStatus?: string;
+  sellerPayoutSettledAt?: string;
   commissionBasisPaise: number;
   sellerCommissionPaise?: number;
   platformCommissionPaise: number;
@@ -52,6 +59,8 @@ export type BuyerOrder = {
   deliveryAddress?: OrderAddress;
   statusHistory?: OrderStatusHistoryEntry[];
   items: Array<OrderLineItem & { condition?: string }>;
+  reservationExpiresAt?: string;
+  inventoryReleasedAt?: string | null;
 };
 
 type SellerDisplayInfo = {
@@ -110,6 +119,10 @@ export default function OrdersView({
   const [acknowledgement, setAcknowledgement] = useState<BuyerDeliveryAcknowledgement | null>(null);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState('');
+  const [publicConfig, setPublicConfig] = useState<PublicConfig | null>(null);
+  const [publicConfigError, setPublicConfigError] = useState('');
+  const [publicConfigLoaded, setPublicConfigLoaded] = useState(false);
+  const [copyStatus, setCopyStatus] = useState('');
 
   const [confirmModalOpen, setConfirmModalOpen] = useState(false);
   const [confirmBusy, setConfirmBusy] = useState(false);
@@ -163,6 +176,13 @@ export default function OrdersView({
     setConfirmSuccess('');
     void load();
   }, [load]);
+
+  useEffect(() => {
+    getPublicConfig()
+      .then(setPublicConfig)
+      .catch(() => setPublicConfigError('Payment contact details could not be loaded.'))
+      .finally(() => setPublicConfigLoaded(true));
+  }, []);
 
   useEffect(() => {
     if (!confirmModalOpen) return;
@@ -263,6 +283,18 @@ export default function OrdersView({
             sellerInfo={sellerInfo}
             productById={productById}
             onOpenSeller={onOpenSeller}
+            whatsappNumber={publicConfig?.whatsappNumber ?? null}
+            publicConfigError={publicConfigError}
+            publicConfigLoaded={publicConfigLoaded}
+            copyStatus={copyStatus}
+            onCopySummary={async (message) => {
+              try {
+                await navigator.clipboard.writeText(message);
+                setCopyStatus('Order summary copied.');
+              } catch {
+                setCopyStatus('Could not copy automatically. Select and copy the order details above.');
+              }
+            }}
           />
 
           <section aria-labelledby="shipping-tracking-heading" className="border border-luxury-border p-5 sm:p-8">
@@ -596,13 +628,29 @@ function OrderDetailCard({
   sellerInfo,
   productById,
   onOpenSeller,
+  whatsappNumber,
+  publicConfigError,
+  publicConfigLoaded,
+  copyStatus,
+  onCopySummary,
 }: {
   order: BuyerOrder;
   sellerInfo: SellerDisplayInfo;
   productById: Map<string, Product>;
   onOpenSeller?: (slug: string) => void;
+  whatsappNumber: string | null;
+  publicConfigError: string;
+  publicConfigLoaded: boolean;
+  copyStatus: string;
+  onCopySummary: (message: string) => void;
 }) {
   const progress = getOrderProgress(order.status, order.paymentStatus);
+  const financial = getOrderFinancialSnapshot(order);
+  const paymentMessage = `Hey! I placed order ${order.orderNumber} on GOSH and want to buy ${order.items.map((item) => `${item.title} x${item.quantity}`).join(', ')} (₹${(order.totalPaise / 100).toFixed(2)}). How do I complete the UPI payment?`;
+  const paymentWindowOpen = order.paymentStatus === 'unpaid'
+    && order.status !== 'cancelled'
+    && !order.inventoryReleasedAt
+    && (!order.reservationExpiresAt || Date.parse(order.reservationExpiresAt) > Date.now());
 
   return (
     <article className="border border-luxury-border p-5 sm:p-8">
@@ -780,6 +828,14 @@ function OrderDetailCard({
           <dt>Buyer marketplace fee</dt>
           <dd>{formatINR((order.buyerMarketplaceFeePaise ?? 0) / 100, true)}</dd>
         </div>
+        <div className="flex justify-between">
+          <dt>Platform fee ({financial.platformFeePercent}%)</dt>
+          <dd>{formatINR(financial.platformFeeAmountPaise / 100, true)}</dd>
+        </div>
+        <div className="flex justify-between">
+          <dt>Net seller payout</dt>
+          <dd>{formatINR(financial.sellerPayoutAmountPaise / 100, true)}</dd>
+        </div>
         <div className="flex justify-between border-t border-luxury-border pt-2 font-semibold">
           <dt>Total</dt>
           <dd>{formatINR(order.totalPaise / 100, true)}</dd>
@@ -787,12 +843,40 @@ function OrderDetailCard({
       </dl>
 
       <p className="mt-5 text-xs text-luxury-gray">
-        Commission snapshot: {order.commissionRateBps / 100}% seller commission on discounted product subtotal. Buyer marketplace fee: ₹0. Shipping and taxes are excluded.
+        Fee snapshot: {financial.platformFeePercent}% platform fee on the discounted product subtotal. Buyer marketplace fee: ₹0.
       </p>
-      {order.paymentStatus === 'unpaid' && order.status !== 'cancelled' && (
-        <p className="mt-2 text-xs text-luxury-gray">
-          This order is currently unpaid. Payment collection is not enabled in this workspace.
-        </p>
+      {paymentWindowOpen && (
+        <section className="mt-5 border border-luxury-border bg-[#FBFBFA] p-4 sm:p-5" aria-labelledby="manual-payment-heading">
+          <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-luxury-gray">Manual UPI payment</p>
+          <h2 id="manual-payment-heading" className="mt-1 font-serif text-lg">Arrange payment with GOSH</h2>
+          <p className="mt-2 text-sm leading-6 text-luxury-gray">
+            Message GOSH to arrange UPI payment. An administrator verifies payment before the seller can ship; seller payout remains pending until delivery is verified and settlement is recorded. This website does not collect payment automatically.
+          </p>
+          <div className="mt-4 flex flex-wrap gap-3">
+            {whatsappNumber ? (
+              <a
+                href={`https://wa.me/${whatsappNumber}?text=${encodeURIComponent(paymentMessage)}`}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex min-h-11 items-center justify-center bg-luxury-charcoal px-5 text-xs font-semibold uppercase tracking-wider text-white"
+              >
+                Message GOSH on WhatsApp to Pay
+              </a>
+            ) : (
+              <p role="status" className="self-center text-xs text-luxury-gray">
+                {publicConfigError || (publicConfigLoaded ? 'WhatsApp contact is not configured yet.' : 'Loading GOSH payment contact...')}
+              </p>
+            )}
+            <button
+              type="button"
+              onClick={() => onCopySummary(paymentMessage)}
+              className="min-h-11 border border-luxury-charcoal px-5 text-xs font-semibold uppercase tracking-wider"
+            >
+              Copy Order Summary
+            </button>
+          </div>
+          {copyStatus && <p role="status" className="mt-2 text-xs text-luxury-gray">{copyStatus}</p>}
+        </section>
       )}
     </article>
   );

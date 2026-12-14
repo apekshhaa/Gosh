@@ -31,6 +31,12 @@ app.use(requireTrustedOrigin);
 
 const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 20, standardHeaders: 'draft-8', legacyHeaders: false, skip: () => env.NODE_ENV === 'test', message: { error: 'Too many authentication attempts. Please try again later.' } });
 app.get('/api/v1/health', (_req, res) => { res.json({ status: 'live' }); });
+app.get('/api/v1/config/public', (_req, res) => {
+  res.json({
+    whatsappNumber: env.PLATFORM_WHATSAPP_NUMBER ?? null,
+    platformFeePercent: env.PLATFORM_FEE_PERCENT,
+  });
+});
 app.get('/api/v1/health/ready', asyncHandler(async (_req, res) => {
   let database: 'connected' | 'disconnected' | 'unavailable' = 'disconnected';
   let transactions = false;

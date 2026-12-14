@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, LoaderCircle, Trash2 } from 'lucide-react';
 import type { AuthUser, CartItem, Product, ViewState } from '../types';
 import { ApiError, apiRequest } from '../api/client';
+import { getPublicConfig, type PublicConfig } from '../api/publicConfig';
 import { getPublicProduct } from '../api/products';
 import { formatINR } from '../utils/currency';
 import ProductImage from './ProductImage';
@@ -25,6 +26,8 @@ export default function CheckoutView({ cart, setView, setSelectedProduct, onRemo
   const [error, setError] = useState('');
   const [availabilityError, setAvailabilityError] = useState('');
   const [availabilityChecked, setAvailabilityChecked] = useState(false);
+  const [publicConfig, setPublicConfig] = useState<PublicConfig | null>(null);
+  const [publicConfigError, setPublicConfigError] = useState('');
   const idempotencyKey = useRef(`checkout-${crypto.randomUUID()}`);
 
   const refreshItems = useCallback(async () => {
@@ -50,6 +53,11 @@ export default function CheckoutView({ cart, setView, setSelectedProduct, onRemo
   }, [cart, onRemoveItem]);
 
   useEffect(() => { void refreshItems(); }, [refreshItems]);
+  useEffect(() => {
+    getPublicConfig()
+      .then(setPublicConfig)
+      .catch(() => setPublicConfigError('The current platform fee could not be loaded; it will be included in the saved order details.'));
+  }, []);
   useEffect(() => {
     apiRequest<{ user: Account }>('/auth/me').then((result) => setAccount(result.user)).catch((cause) => {
       if (!(cause instanceof ApiError && cause.status === 401)) setError('Your account could not be loaded.');
@@ -103,7 +111,7 @@ export default function CheckoutView({ cart, setView, setSelectedProduct, onRemo
         </div></fieldset>
         <CheckoutItems items={items} setView={setView} setSelectedProduct={setSelectedProduct} onRemoveItem={onRemoveItem} hasMultipleSellers={hasMultipleSellers} />
       </div>
-      <aside className="h-fit border border-luxury-border bg-[#FBFBFA] p-5"><h2 className="font-serif text-xl">Review order</h2><div className="mt-5 flex justify-between border-b border-luxury-border pb-4 text-sm"><span>Items subtotal</span><span className="font-mono">{formatINR(subtotal, true)}</span></div>{sellerGroups.map((group) => <div key={group.id} className="mt-3 flex justify-between gap-3 text-xs text-luxury-gray"><span>{group.name}</span><span className="font-mono">{formatINR(group.items.reduce((sum, item) => sum + item.product.price * item.quantity, 0), true)}</span></div>)}<div className="mt-4 flex justify-between text-sm"><span>Buyer marketplace fee</span><span className="font-mono">{formatINR(0, true)}</span></div><p className="mt-4 text-xs leading-5 text-luxury-gray">The backend calculates the final total from current listing prices. GOSH charges the seller 5% of the discounted product subtotal, not you. Items are reserved for 20 minutes. Payment collection is not available yet.</p>{hasMultipleSellers && <p role="status" className="mt-4 border border-amber-300 bg-amber-50 p-3 text-xs leading-5 text-amber-950">Orders are currently placed with one seller at a time. Remove items from other shops to continue.</p>}<button disabled={busy || !availabilityChecked || hasMultipleSellers} className="mt-5 flex min-h-12 w-full items-center justify-center gap-2 bg-luxury-charcoal px-4 text-xs font-semibold uppercase tracking-wider text-white disabled:opacity-50">{busy ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <>Place unpaid order <ArrowRight className="h-4 w-4" /></>}</button></aside>
+      <aside className="h-fit border border-luxury-border bg-[#FBFBFA] p-5"><h2 className="font-serif text-xl">Review order</h2><div className="mt-5 flex justify-between border-b border-luxury-border pb-4 text-sm"><span>Items subtotal</span><span className="font-mono">{formatINR(subtotal, true)}</span></div>{sellerGroups.map((group) => <div key={group.id} className="mt-3 flex justify-between gap-3 text-xs text-luxury-gray"><span>{group.name}</span><span className="font-mono">{formatINR(group.items.reduce((sum, item) => sum + item.product.price * item.quantity, 0), true)}</span></div>)}<div className="mt-4 flex justify-between text-sm"><span>Buyer marketplace fee</span><span className="font-mono">{formatINR(0, true)}</span></div><p className="mt-4 text-xs leading-5 text-luxury-gray">The backend calculates the final total from current listing prices. {publicConfig ? `The platform fee is ${publicConfig.platformFeePercent}% of the discounted product subtotal and is paid by the seller, not you.` : 'The platform fee is calculated from the discounted product subtotal and is paid by the seller, not you.'} Items are reserved for 20 minutes. After placing your order, message GOSH to arrange manual UPI payment; an administrator verifies payment before the seller can ship.</p>{publicConfigError && <p role="status" className="mt-2 text-xs text-luxury-gray">{publicConfigError}</p>}{hasMultipleSellers && <p role="status" className="mt-4 border border-amber-300 bg-amber-50 p-3 text-xs leading-5 text-amber-950">Orders are currently placed with one seller at a time. Remove items from other shops to continue.</p>}<button disabled={busy || !availabilityChecked || hasMultipleSellers} className="mt-5 flex min-h-12 w-full items-center justify-center gap-2 bg-luxury-charcoal px-4 text-xs font-semibold uppercase tracking-wider text-white disabled:opacity-50">{busy ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <>Place unpaid order <ArrowRight className="h-4 w-4" /></>}</button></aside>
     </form>}
   </section>;
 }

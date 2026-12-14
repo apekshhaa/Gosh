@@ -16,6 +16,8 @@ export const envSchema = z.object({
   SMTP_USER: z.string().trim().min(1).optional(),
   SMTP_PASSWORD: z.string().min(1).optional(),
   SELLER_AGREEMENT_VERSION: z.string().trim().min(1).max(40).default('v1'),
+  PLATFORM_WHATSAPP_NUMBER: z.string().trim().regex(/^[1-9]\d{7,14}$/, 'Use 8-15 digits with country code').optional(),
+  PLATFORM_FEE_PERCENT: z.coerce.number().min(0).max(50).refine((value) => Math.abs(value * 100 - Math.round(value * 100)) < 1e-8, 'Use at most two decimal places').default(5),
   PAYMENTS_ENABLED: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
   PAYMENT_PROVIDER: z.enum(['disabled', 'cashfree']).default('disabled'),
   CASHFREE_ENVIRONMENT: z.enum(['sandbox']).optional(),

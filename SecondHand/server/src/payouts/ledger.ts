@@ -14,6 +14,7 @@ export type LedgerOrder = {
   platformCommissionPaise: number;
   sellerCommissionPaise?: number | null;
   sellerSharePaise: number;
+  sellerPayoutAmountPaise?: number | null;
   status: string;
   cancelledAt?: Date | null;
   paymentStatus: string;
@@ -53,7 +54,7 @@ export async function ensurePayoutRecord(order: LedgerOrder, suppliedSession?: m
         productSubtotalPaise: fresh.commissionBasisPaise,
         commissionRateBps: fresh.commissionRateBps,
         commissionAmountPaise: commissionAmount,
-        sellerNetPaise: fresh.sellerSharePaise,
+        sellerNetPaise: fresh.sellerPayoutAmountPaise ?? fresh.sellerSharePaise,
         currency: 'INR',
         status: desiredStatus,
         idempotencyKey: key,

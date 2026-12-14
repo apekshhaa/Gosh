@@ -8,16 +8,19 @@ import { SellerProfile } from '../src/models/SellerProfile.js';
 import { Product } from '../src/models/Product.js';
 import { Order } from '../src/models/Order.js';
 import { PaymentAttempt } from '../src/models/PaymentAttempt.js';
+import { env } from '../src/config/env.js';
 import { ATLAS_TEST_DATABASE_NAME, connectAtlasTestDatabase } from '../src/db/testDatabase.js';
 
+const originalPlatformFeePercent = env.PLATFORM_FEE_PERCENT;
 beforeAll(async () => {
+  env.PLATFORM_FEE_PERCENT = 5;
   await connectAtlasTestDatabase(process.env.MONGODB_TEST_URI, process.env.MONGODB_URI);
 });
 afterEach(async () => {
   if (mongoose.connection.name !== ATLAS_TEST_DATABASE_NAME) throw new Error('Refusing test cleanup outside gosh_marketplace_test');
   await Promise.all(Object.values(mongoose.connection.collections).map((collection) => collection.deleteMany({})));
 });
-afterAll(async () => { await mongoose.disconnect(); });
+afterAll(async () => { await mongoose.disconnect(); env.PLATFORM_FEE_PERCENT = originalPlatformFeePercent; });
 
 const post = (path: string) => request(app).post(path).set('Origin', 'http://localhost:3000');
 const patch = (path: string) => request(app).patch(path).set('Origin', 'http://localhost:3000');
@@ -33,7 +36,7 @@ describe('orders and inventory', () => {
     const created = await post('/api/v1/orders').set('Cookie', buyer.cookie).set('Idempotency-Key', 'order-create-0001').send({ items: [{ productId: product.id, quantity: 1, selectedSize: 'M' }], deliveryAddress });
     const retry = await post('/api/v1/orders').set('Cookie', buyer.cookie).set('Idempotency-Key', 'order-create-0001').send({ items: [{ productId: product.id, quantity: 1, selectedSize: 'M' }], deliveryAddress });
     expect(created.status).toBe(201); expect(retry.status).toBe(200); expect(retry.body.replayed).toBe(true);
-    expect(created.body.order).toMatchObject({ itemSubtotalPaise: 245050, totalPaise: 245050, paymentStatus: 'unpaid', status: 'pending_fulfillment', commissionRateBps: 500, commissionBasisPaise: 245050, sellerCommissionPaise: 12253, platformCommissionPaise: 12253, sellerSharePaise: 232797, buyerMarketplaceFeePaise: 0 });
+    expect(created.body.order).toMatchObject({ itemSubtotalPaise: 245050, totalPaise: 245050, paymentStatus: 'unpaid', status: 'pending_fulfillment', commissionRateBps: 500, platformFeePercent: 5, platformFeeAmountPaise: 12253, sellerPayoutAmountPaise: 232797, sellerPayoutStatus: 'pending', commissionBasisPaise: 245050, sellerCommissionPaise: 12253, platformCommissionPaise: 12253, sellerSharePaise: 232797, buyerMarketplaceFeePaise: 0 });
     expect(created.body.order.items[0]).toMatchObject({ title: listing.title, selectedSize: 'M', quantity: 1, unitPricePaise: 245050 });
     expect(created.body.order.deliveryAddress).toMatchObject(deliveryAddress);
     expect((await post('/api/v1/orders').set('Cookie', buyer.cookie).set('Idempotency-Key', 'order-create-0001').send({ items: [{ productId: product.id, quantity: 1, selectedSize: 'M' }], deliveryAddress: { ...deliveryAddress, city: 'Mumbai' } })).status).toBe(409);
