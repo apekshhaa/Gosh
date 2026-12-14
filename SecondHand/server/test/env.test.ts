@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { envSchema, normalizeSmtpAliases } from '../src/config/env.js';
+import { env, envSchema, normalizeSmtpAliases } from '../src/config/env.js';
 
 const productionEnv = {
   NODE_ENV: 'production',
@@ -20,6 +20,11 @@ const productionEnv = {
 };
 
 describe('production environment validation', () => {
+  it('uses the console email transport for every test runtime', () => {
+    expect(env.NODE_ENV).toBe('test');
+    expect(env.EMAIL_TRANSPORT).toBe('console');
+  });
+
   it('requires HTTPS origins and explicitly secure cookies', () => {
     expect(envSchema.safeParse(productionEnv).success).toBe(true);
     const insecure = envSchema.safeParse({ ...productionEnv, CLIENT_ORIGIN: 'http://shop.example.com', COOKIE_SECURE: 'false' });
