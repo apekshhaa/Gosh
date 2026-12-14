@@ -15,6 +15,7 @@ import { Payout } from '../src/models/Payout.js';
 import { PayoutAdjustment } from '../src/models/PayoutAdjustment.js';
 import { getSessionCookieOptions } from '../src/routes/auth.js';
 import { accountEmailTransport } from '../src/services/accountEmail.js';
+import { env } from '../src/config/env.js';
 
 let mongo: MongoMemoryReplSet;
 beforeAll(async () => {
@@ -388,6 +389,83 @@ describe('marketplace schemas and authorization', () => {
     const status = await request(app).get('/api/v1/seller/me').set('Cookie', cookie);
     expect(status.status).toBe(200);
     expect(status.body.application.status).toBe('pending');
+  });
+
+  it('emails the configured admin on initial and resubmitted seller applications', async () => {
+    const previousEmailFrom = env.EMAIL_FROM;
+    env.EMAIL_FROM = 'admin@example.com';
+    try {
+      const { user, cookie } = await register('seller-alert@example.com');
+      const send = vi.mocked(accountEmailTransport.send);
+      send.mockClear();
+      expect(env.EMAIL_TRANSPORT).toBe('console');
+
+      const applied = await apiPost('/api/v1/seller/apply').set('Cookie', cookie).send(applicationBody);
+      expect(applied.status).toBe(201);
+      expect(send).toHaveBeenCalledOnce();
+      const initialAlert = send.mock.calls[0]?.[0];
+      expect(initialAlert).toMatchObject({
+        to: 'admin@example.com',
+        subject: 'New GOSH seller application awaiting review',
+      });
+      expect(initialAlert?.text).toContain('Applicant: Test Applicant');
+      expect(initialAlert?.text).toContain('Email: seller-alert@example.com');
+      expect(initialAlert?.text).toContain(`Storefront slug: asha-s-closet-${user.id}`);
+      expect(initialAlert?.text).toContain('Location: Pune, Maharashtra, IN');
+      expect(initialAlert?.text).toContain('GOSH Admin dashboard');
+
+      const adminCookie = await createAdmin('seller-alert-reviewer@example.com');
+      const rejected = await apiPost(`/api/v1/admin/sellers/${applied.body.application._id}/reject`)
+        .set('Cookie', adminCookie)
+        .send({ reason: 'Please update your shop details.' });
+      expect(rejected.status).toBe(200);
+      send.mockClear();
+
+      const reapplied = await apiPost('/api/v1/seller/apply').set('Cookie', cookie).send(applicationBody);
+      expect(reapplied.status).toBe(201);
+      expect(send).toHaveBeenCalledOnce();
+      expect(send.mock.calls[0]?.[0]).toMatchObject({ to: 'admin@example.com' });
+    } finally {
+      env.EMAIL_FROM = previousEmailFrom;
+    }
+  });
+
+  it('does not send an admin alert when the sender address is not configured', async () => {
+    const previousEmailFrom = env.EMAIL_FROM;
+    env.EMAIL_FROM = undefined;
+    try {
+      const { cookie } = await register('seller-alert-no-recipient@example.com');
+      const send = vi.mocked(accountEmailTransport.send);
+      send.mockClear();
+
+      const applied = await apiPost('/api/v1/seller/apply').set('Cookie', cookie).send(applicationBody);
+      expect(applied.status).toBe(201);
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      env.EMAIL_FROM = previousEmailFrom;
+    }
+  });
+
+  it('does not fail seller application submission when admin alert delivery fails', async () => {
+    const previousEmailFrom = env.EMAIL_FROM;
+    env.EMAIL_FROM = 'admin@example.com';
+    try {
+      const { cookie } = await register('seller-alert-failure@example.com');
+      const send = vi.mocked(accountEmailTransport.send);
+      send.mockClear();
+      send.mockRejectedValueOnce(Object.assign(new Error('private transport detail'), { code: 'ECONNECTION' }));
+      const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+      const applied = await apiPost('/api/v1/seller/apply').set('Cookie', cookie).send(applicationBody);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(applied.status).toBe(201);
+      expect(send).toHaveBeenCalledOnce();
+      expect(errorLog).toHaveBeenCalledWith(expect.stringContaining('"event":"seller_application_admin_alert_failed"'));
+      expect(errorLog.mock.calls[0]?.[0]).not.toContain('private transport detail');
+    } finally {
+      env.EMAIL_FROM = previousEmailFrom;
+    }
   });
 
   it('rejects duplicate active applications and invalid or unaccepted fields', async () => {

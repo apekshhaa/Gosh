@@ -10,6 +10,7 @@ import { z } from 'zod';
 import rateLimit from 'express-rate-limit';
 import { deleteProductImage, isProductImageOwnedBy, storeProductImage } from '../storage/productImages.js';
 import { inTransaction } from '../orders/inventory.js';
+import { notifyAdminOfSellerApplication } from '../services/accountEmail.js';
 
 export const sellerRouter = Router();
 const productFields = z.object({
@@ -44,6 +45,16 @@ const applicationSchema = z.object({
   agreementAccepted: z.literal(true),
 }).strict();
 
+function getSellerApplicationSlug(shopName: string, userId: string): string {
+  const name = shopName
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '') || 'seller';
+  return `${name}-${userId.toLowerCase()}`;
+}
+
 sellerRouter.post('/apply', requireAuth, asyncHandler(async (req, res) => {
   if (req.authUser!.role !== 'buyer') {
     res.status(409).json({ error: 'Only buyer accounts can apply to become a seller' });
@@ -64,7 +75,7 @@ sellerRouter.post('/apply', requireAuth, asyncHandler(async (req, res) => {
       { _id: req.authUser!.id, role: 'buyer', status: 'active' },
       { $inc: { activityVersion: 1 } },
       { new: true, session },
-    ).select('_id');
+    ).select('_id name email');
     if (!user) throw Object.assign(new Error('This account cannot submit a seller application'), { status: 409 });
 
     const previous = await SellerProfile.findOne({ user: user._id }).select('_id status').session(session);
@@ -78,12 +89,21 @@ sellerRouter.post('/apply', requireAuth, asyncHandler(async (req, res) => {
         { new: true, runValidators: true, session },
       );
       if (!reapplied) throw Object.assign(new Error('The seller application status changed; refresh and try again'), { status: 409 });
-      return reapplied;
+      return { application: reapplied, applicant: user };
     }
     const [newApplication] = await SellerProfile.create([{ user: user._id, ...application }], { session });
-    return newApplication!;
+    return { application: newApplication!, applicant: user };
   });
-  res.status(201).json({ application: created });
+  notifyAdminOfSellerApplication({
+    applicantName: created.applicant.name,
+    applicantEmail: created.applicant.email,
+    shopName: created.application.displayName,
+    shopSlug: getSellerApplicationSlug(created.application.displayName, String(created.applicant._id)),
+    city: input.address.city,
+    state: input.address.state,
+    country: input.address.country,
+  });
+  res.status(201).json({ application: created.application });
 }));
 
 sellerRouter.get('/me', requireAuth, asyncHandler(async (req, res) => {

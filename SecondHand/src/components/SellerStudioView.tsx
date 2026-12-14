@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, apiRequest } from '../api/client';
 import { resolveProductImageUrl } from '../api/products';
+import { getPublicConfig, type PublicConfig } from '../api/publicConfig';
 import type { ViewState } from '../types';
 import ProductImage from './ProductImage';
 import SellerOrdersSection, { type SellerOrder, type SellerPayout } from './SellerOrdersSection';
@@ -11,7 +12,7 @@ const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const MIN_IMAGE_BYTES = 16;
 
 type Account = { id: string; name: string; email: string; role: 'buyer' | 'seller' | 'admin' };
-type SellerApplication = { status: 'pending' | 'approved' | 'rejected' | 'suspended'; rejectionReason?: string };
+type SellerApplication = { status: 'pending' | 'approved' | 'rejected' | 'suspended'; displayName: string; address: { city: string; state: string; country: string }; rejectionReason?: string };
 type Listing = { _id: string; title: string; description: string; category: string; subcategory: string; brand?: string; size: string; condition: string; pricePaise: number; inventory: number; images?: string[]; imageUrls?: string[]; imageUrl?: string; status: string; rejectionReason?: string };
 type ListingImage = { key: string; file?: File; storedUrl?: string; previewUrl: string };
 
@@ -25,6 +26,11 @@ export default function SellerStudioView({ setView, onSessionChange }: { setView
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
+  const [publicConfig, setPublicConfig] = useState<PublicConfig | null>(null);
+  const [publicConfigError, setPublicConfigError] = useState(false);
+  const [publicConfigLoaded, setPublicConfigLoaded] = useState(false);
+  const [applicationActionMessage, setApplicationActionMessage] = useState('');
+  const [applicationActionError, setApplicationActionError] = useState('');
   const [busy, setBusy] = useState(false);
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [email, setEmail] = useState('');
@@ -92,6 +98,14 @@ export default function SellerStudioView({ setView, onSessionChange }: { setView
 
   useEffect(() => { void loadAccount(); }, [loadAccount]);
 
+  useEffect(() => {
+    let active = true;
+    getPublicConfig()
+      .then((config) => { if (active) { setPublicConfig(config); setPublicConfigLoaded(true); } })
+      .catch(() => { if (active) { setPublicConfigError(true); setPublicConfigLoaded(true); } });
+    return () => { active = false; };
+  }, []);
+
   const handleFilesChange = (files: FileList | null) => {
     const selected = Array.from(files || []);
     const remainingSlots = Math.max(0, 5 - listingImages.length);
@@ -154,7 +168,7 @@ export default function SellerStudioView({ setView, onSessionChange }: { setView
   const submitSellerApplication = async (event: React.FormEvent) => {
     event.preventDefault(); setBusy(true); setError(''); setMessage('');
     try {
-      await apiRequest('/seller/apply', {
+      const result = await apiRequest<{ application: SellerApplication }>('/seller/apply', {
         method: 'POST',
         body: JSON.stringify({
           displayName: applicationForm.displayName,
@@ -163,11 +177,38 @@ export default function SellerStudioView({ setView, onSessionChange }: { setView
           agreementAccepted: applicationForm.agreementAccepted,
         }),
       });
+      setApplication(result.application);
+      setApplicationActionMessage('');
+      setApplicationActionError('');
       setMessage('Seller application submitted for review.');
       await loadAccount();
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Seller application could not be submitted.'); }
     finally { setBusy(false); }
   };
+
+  const copyApplicationDetails = async () => {
+    if (!account || !application) return;
+    setApplicationActionMessage('');
+    setApplicationActionError('');
+    const details = [
+      'GOSH seller application',
+      `Applicant: ${account.name}`,
+      `Email: ${account.email}`,
+      `Shop name: ${application.displayName}`,
+      `Location: ${[application.address.city, application.address.state, application.address.country].filter(Boolean).join(', ')}`,
+      'Status: Pending review',
+    ].join('\n');
+    try {
+      await navigator.clipboard.writeText(details);
+      setApplicationActionMessage('Application details copied.');
+    } catch {
+      setApplicationActionError('Could not copy application details. Please select and copy them manually.');
+    }
+  };
+
+  const applicationWhatsAppMessage = account && application
+    ? `Hey! I just applied to open a seller shop on GOSH (${application.displayName} / ${account.email}). Could you review my seller application?`
+    : '';
 
   const createListing = async (event: React.FormEvent) => {
     event.preventDefault(); setBusy(true); setError(''); setMessage('');
@@ -324,7 +365,25 @@ export default function SellerStudioView({ setView, onSessionChange }: { setView
           </div>
           <label className="flex items-start gap-3 text-sm"><input required type="checkbox" checked={applicationForm.agreementAccepted} onChange={(event) => setApplicationForm({ ...applicationForm, agreementAccepted: event.target.checked })} className="mt-1" /><span>I confirm the seller agreement and application details.</span></label>
           <button disabled={busy} className="min-h-12 bg-luxury-charcoal px-5 text-xs font-semibold uppercase tracking-widest text-white disabled:opacity-50">{busy ? 'Submitting…' : application?.status === 'rejected' ? 'Resubmit application' : 'Submit seller application'}</button>
-        </form> : application.status === 'pending' ? <p className="mt-5 text-sm text-luxury-gray">Your application is awaiting manual review.</p> : null}
+        </form> : application.status === 'pending' ? <>
+          <p className="mt-5 text-sm text-luxury-gray">Your application is awaiting manual review.</p>
+          <div className="mt-4 flex flex-wrap gap-3">
+            {publicConfig?.whatsappNumber && <a
+              href={`https://wa.me/${publicConfig.whatsappNumber}?text=${encodeURIComponent(applicationWhatsAppMessage)}`}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex min-h-11 items-center justify-center bg-luxury-charcoal px-4 text-xs font-semibold uppercase tracking-wider text-white"
+            >Message GOSH on WhatsApp to Fast-Track Approval</a>}
+            <button type="button" onClick={() => void copyApplicationDetails()} className="min-h-11 border border-luxury-border px-4 text-xs font-semibold uppercase tracking-wider">
+              Copy Application Details
+            </button>
+          </div>
+          {publicConfigLoaded && !publicConfig?.whatsappNumber && <p className="mt-3 text-xs text-luxury-gray">
+            {publicConfigError ? 'WhatsApp contact details could not be loaded. You can copy your application details instead.' : 'WhatsApp contact is not configured. You can copy your application details instead.'}
+          </p>}
+          {applicationActionMessage && <p role="status" className="mt-3 text-sm text-luxury-gray">{applicationActionMessage}</p>}
+          {applicationActionError && <p role="alert" className="mt-3 text-sm text-red-700">{applicationActionError}</p>}
+        </> : null}
       </div> : application?.status !== 'approved' ? <p className="mt-8 border border-luxury-border p-5 text-sm">Seller access is unavailable until your application is approved.</p> : <>
         <nav aria-label="Seller Studio sections" className="mt-6 flex flex-wrap gap-2">
           <button type="button" onClick={() => jumpToSection('seller-listing-form')} className="min-h-10 border border-luxury-border px-3.5 text-xs uppercase tracking-wider hover:border-luxury-charcoal">
