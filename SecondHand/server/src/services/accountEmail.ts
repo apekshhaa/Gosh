@@ -1,4 +1,4 @@
-import nodemailer from 'nodemailer';
+import nodemailer, { type SendMailOptions, type Transporter } from 'nodemailer';
 import { env } from '../config/env.js';
 
 export type AccountEmail = {
@@ -36,7 +36,7 @@ export function createAccountEmailTransport(): AccountEmailTransport {
     throw new Error('SMTP email transport is missing required configuration');
   }
 
-  const transporter = nodemailer.createTransport({
+  const transporter: Transporter = nodemailer.createTransport({
     host: env.SMTP_HOST,
     port: env.SMTP_PORT,
     secure: env.SMTP_SECURE,
@@ -47,7 +47,8 @@ export function createAccountEmailTransport(): AccountEmailTransport {
 
   return {
     async send(message) {
-      await transporter.sendMail({ from: env.EMAIL_FROM, ...message });
+      const options: SendMailOptions = { from: env.EMAIL_FROM, ...message };
+      await transporter.sendMail(options);
     },
   };
 }
