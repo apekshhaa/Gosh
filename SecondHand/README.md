@@ -15,7 +15,7 @@ Keep development and tests on local/open-source tools or explicitly free tiers w
 
 ## Local development and marketplace foundation
 
-The storefront loads approved marketplace listings from the API and does not fall back to static starter data when the API is unavailable. Product cards label seller listings by shop and locally authored archive items as GOSH Archive. Public listings include the approved shop name, city/state, and approval-derived verified status; seller storefronts use `/seller/<shop-name>-<seller-id>` and show currently available approved listings. Cart and checkout group items by seller; checkout remains one seller per order to match the backend transaction rule. The API runs separately on port `4000`; Vite runs on port `3000`. The browser API base defaults to `http://localhost:4000/api/v1` and can be changed with the public `VITE_API_BASE_URL` setting. The server only accepts browser write requests whose `Origin` exactly matches `CLIENT_ORIGIN`; cookie authentication uses `credentials: include`, an HTTP-only SameSite=Strict cookie, and secure cookies in production. Deploy the frontend and API on the same site (although they may use different subdomains) for this strict-cookie setup; a cross-site deployment would require a separately reviewed cookie and CSRF configuration.
+The storefront loads approved marketplace listings from the API and does not fall back to static starter data when the API is unavailable. Product cards label seller listings by shop and locally authored archive items as GOSH Archive. Public listings include the approved shop name, city/state, and approval-derived verified status; seller storefronts use `/seller/<shop-name>-<seller-id>` and show currently available approved listings. Cart and checkout group items by seller; checkout remains one seller per order to match the backend transaction rule. The API runs separately on port `4000`; Vite runs on port `3000`. The browser API base defaults to `http://localhost:4000/api/v1` and can be changed with the public `VITE_API_BASE_URL` setting. The server only accepts browser write requests whose `Origin` exactly matches `CLIENT_ORIGIN`; cookie authentication uses `credentials: include`, an HTTP-only cookie, and exact-origin credentialed CORS. Local cookies use SameSite=Strict; production cookies use SameSite=None; Secure for HTTPS deployments.
 
 ### Install
 
@@ -66,6 +66,16 @@ Run backend integration tests against the configured test database:
 ```powershell
 npm --prefix server test
 ```
+
+### Deployment & Free SMTP Setup
+
+The repository includes a Vercel SPA rewrite at `vercel.json` and a Render Blueprint at the root `render.yaml`. Set the Vercel project root to `SecondHand`, build with `npm run build`, and publish `dist`. Configure `VITE_API_BASE_URL` as `https://<render-service>.onrender.com/api/v1` in Vercel and redeploy after setting it.
+
+The Render Blueprint uses the **free** Web Service plan, builds from `SecondHand/server` with `npm install && npm run build`, starts with `npm start`, and checks `/api/v1/health`. Review the Blueprint values before applying; enter the `sync: false` settings in Render's environment dashboard and do not put credentials in the repository. Set `CLIENT_ORIGIN` to the exact Vercel origin (scheme and hostname, no path), `JWT_SECRET` to a random secret of at least 32 characters, and `PAYMENTS_ENABLED=false`. Production also requires `COOKIE_SECURE=true`, `IMAGE_STORAGE_PROVIDER=supabase`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, and `SUPABASE_STORAGE_BUCKET`. Use only plans and quotas that remain free; free-tier availability and limits can change.
+
+For account emails, select an SMTP service whose current plan and sending quota are free for your use, such as a qualifying Brevo free plan or Gmail SMTP with an App Password. Never use your normal Gmail password. Set `EMAIL_TRANSPORT=smtp`, `SMTP_HOST`, `SMTP_PORT` (typically `587`), `SMTP_SECURE=false` for STARTTLS, `SMTP_USER`, and the SMTP credential. The server's canonical local `.env` names are `EMAIL_FROM` and `SMTP_PASSWORD`; the Render Blueprint accepts `SMTP_FROM` and `SMTP_PASS` aliases and maps them to those same settings. Use a sender address verified by the provider. Keep all SMTP credentials server-side, and confirm the provider's current free-tier terms and sending limits before enabling delivery.
+
+Render and Vercel origins are cross-site by default. The API allows credentials only for the exact `CLIENT_ORIGIN`, and unsafe requests also require that exact `Origin`; the session cookie is HTTP-only, SameSite=None, and Secure in production HTTPS. The frontend API client must send credentials. Some browsers/privacy settings block cross-site cookies even with these attributes, so test sign-in and account recovery in target browsers; custom frontend/API domains under the same registrable domain are preferable when available. `/api/v1/health` is liveness only; verify `/api/v1/health/ready` and the MongoDB replica-set transaction requirements before relying on order workflows.
 
 ### Seller applications and admin review
 

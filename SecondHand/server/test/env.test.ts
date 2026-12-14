@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { envSchema } from '../src/config/env.js';
+import { envSchema, normalizeSmtpAliases } from '../src/config/env.js';
 
 const productionEnv = {
   NODE_ENV: 'production',
@@ -32,6 +32,13 @@ describe('production environment validation', () => {
   it('requires an explicitly configured SMTP transport in production', () => {
     expect(envSchema.safeParse({ ...productionEnv, EMAIL_TRANSPORT: 'console' }).success).toBe(false);
     expect(envSchema.safeParse({ ...productionEnv, SMTP_PASSWORD: undefined }).success).toBe(false);
+  });
+
+  it('accepts Render SMTP_FROM and SMTP_PASS aliases', () => {
+    const renderEnv = { ...productionEnv, SMTP_FROM: productionEnv.EMAIL_FROM, SMTP_PASS: productionEnv.SMTP_PASSWORD };
+    delete (renderEnv as Partial<typeof renderEnv>).EMAIL_FROM;
+    delete (renderEnv as Partial<typeof renderEnv>).SMTP_PASSWORD;
+    expect(envSchema.safeParse(normalizeSmtpAliases(renderEnv)).success).toBe(true);
   });
 
   it('keeps payment execution disabled in production', () => {

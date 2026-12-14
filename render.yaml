@@ -1,0 +1,46 @@
+services:
+  - type: web
+    name: gosh-marketplace-api
+    runtime: node
+    plan: free
+    rootDir: SecondHand/server
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: EMAIL_TRANSPORT
+        value: smtp
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: PAYMENT_PROVIDER
+        value: disabled
+      - key: PAYMENTS_ENABLED
+        value: "false"
+      - key: IMAGE_STORAGE_PROVIDER
+        value: supabase
+      - key: SMTP_SECURE
+        value: "false"
+      - key: SMTP_PORT
+        value: "587"
+      - key: MONGODB_URI
+        sync: false
+      - key: CLIENT_ORIGIN
+        sync: false
+      - key: JWT_SECRET
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: SUPABASE_STORAGE_BUCKET
+        sync: false
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASS
+        sync: false
+      - key: SMTP_FROM
+        sync: false

@@ -77,7 +77,15 @@ export const envSchema = z.object({
   }
 });
 
-const parsed = envSchema.safeParse(process.env);
+export function normalizeSmtpAliases(input: Record<string, string | undefined>) {
+  return {
+    ...input,
+    EMAIL_FROM: input.EMAIL_FROM ?? input.SMTP_FROM,
+    SMTP_PASSWORD: input.SMTP_PASSWORD ?? input.SMTP_PASS,
+  };
+}
+
+const parsed = envSchema.safeParse(normalizeSmtpAliases(process.env));
 if (!parsed.success) {
   throw new Error(`Invalid environment configuration: ${parsed.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`).join('; ')}`);
 }
