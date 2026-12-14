@@ -93,6 +93,49 @@ export async function storeProductImage(
   return new URL(`/storage/v1/object/public/${objectPath}`, baseUrl.origin).toString();
 }
 
+export async function deleteProductImage(
+  imageUrl: string,
+  ownerId: string,
+  settings = configuredStorage,
+  dependencies: StorageDependencies = {},
+): Promise<void> {
+  if (!isProductImageOwnedBy(imageUrl, ownerId, settings)) throw new TypeError('Invalid product image owner or URL');
+
+  const localPrefix = `/api/v1/uploads/${ownerId}/`;
+  if (imageUrl.startsWith(localPrefix)) {
+    const imageName = imageUrl.slice(localPrefix.length);
+    try {
+      await fs.unlink(getLocalProductImagePath(ownerId, imageName, dependencies.localDirectory));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+    return;
+  }
+
+  if (settings.provider !== 'supabase') throw new ImageStorageUnavailableError();
+  const { supabaseUrl, supabaseServiceRoleKey, supabaseStorageBucket } = settings;
+  if (!supabaseUrl || !supabaseServiceRoleKey || !supabaseStorageBucket) throw new ImageStorageUnavailableError();
+  const imageName = new URL(imageUrl).pathname.split('/').pop();
+  if (!imageName || !isValidProductImageName(imageName)) throw new TypeError('Invalid product image URL');
+  const objectPath = `${encodeURIComponent(supabaseStorageBucket)}/${ownerId}/${imageName}`;
+  let response: Response;
+  try {
+    response = await (dependencies.fetcher || fetch)(
+      new URL(`/storage/v1/object/${objectPath}`, new URL(supabaseUrl).origin),
+      {
+        method: 'DELETE',
+        headers: {
+          Authorization: `Bearer ${supabaseServiceRoleKey}`,
+          apikey: supabaseServiceRoleKey,
+        },
+      },
+    );
+  } catch {
+    throw new ImageStorageUnavailableError();
+  }
+  if (!response.ok) throw new ImageStorageUnavailableError();
+}
+
 export function isProductImageOwnedBy(
   imageUrl: string,
   ownerId: string,

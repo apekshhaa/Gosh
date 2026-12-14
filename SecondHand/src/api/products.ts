@@ -3,7 +3,7 @@ import { API_ORIGIN, apiRequest } from './client';
 
 type ApiProduct = {
   id: string; title: string; description: string; category: string; subcategory?: string; brand?: string; seller?: string; sellerDisplayName?: string; sellerVerified?: boolean; sellerLocation?: string; size: string;
-  condition: string; pricePaise: number; imageUrls?: string[]; inventory?: number; createdAt?: string;
+  condition: string; pricePaise: number; images?: string[]; imageUrls?: string[]; imageUrl?: string; inventory?: number; createdAt?: string;
 };
 
 export function resolveProductImageUrl(url: string): string {
@@ -11,7 +11,8 @@ export function resolveProductImageUrl(url: string): string {
 }
 
 export function mapApiProduct(value: ApiProduct): Product {
-  const images = (value.imageUrls || []).map(resolveProductImageUrl);
+  const imageUrls = value.images?.length ? value.images : value.imageUrls?.length ? value.imageUrls : value.imageUrl ? [value.imageUrl] : [];
+  const images = imageUrls.map(resolveProductImageUrl);
   const size = value.size.toUpperCase();
   const condition = value.condition === 'very_good' ? 'Very Good' : value.condition.charAt(0).toUpperCase() + value.condition.slice(1);
   return {

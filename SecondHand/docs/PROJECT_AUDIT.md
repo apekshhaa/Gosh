@@ -142,6 +142,7 @@ No `npm audit fix`, `npm audit fix --force`, live payment setting, or major depe
 | Session invalidation/logout | **COMPLETE AND VERIFIED** | `sessionVersion` in `server/src/models/User.ts` and `server/src/routes/auth.ts`; covered by auth tests |
 | Browser CSRF/origin protection | **IMPLEMENTED BUT UNVERIFIED** | `server/src/middleware/csrf.ts` requires exact `Origin` for unsafe browser requests; no CSRF token exists, and provider callbacks are deliberately exempt because they use HMAC |
 | Buyer/seller/admin route protection | **COMPLETE AND VERIFIED** | `server/src/middleware/auth.ts`, route middleware, auth tests |
+| Account display-name updates | **COMPLETE AND VERIFIED** | Authenticated `PATCH /api/v1/auth/profile`; trimming, length limits, authorization, and session preservation are covered by auth tests |
 | Email/phone verification | **NOT IMPLEMENTED** | User flags exist, but no verification workflow was found |
 | Password reset/account recovery | **NOT IMPLEMENTED** | No route or model workflow found |
 
@@ -152,7 +153,7 @@ No `npm audit fix`, `npm audit fix --force`, live payment setting, or major depe
 | Seller application and agreement capture | **COMPLETE AND VERIFIED** | `server/src/routes/seller.ts`, `server/src/models/SellerProfile.ts`; auth tests pass |
 | Manual seller approval/rejection and role promotion | **COMPLETE AND VERIFIED** | `server/src/routes/admin.ts`; auth/product tests pass |
 | Seller product creation, ownership, archive, and moderation | **COMPLETE AND VERIFIED** | `server/src/routes/seller.ts`, `server/src/routes/admin.ts`, `server/src/models/Product.ts`; product tests pass |
-| Local image upload validation | **IMPLEMENTED BUT UNVERIFIED** | Signature checks and owner-scoped paths in `server/src/routes/seller.ts`; production is explicitly blocked |
+| Multi-image upload and cleanup | **COMPLETE AND VERIFIED** | Seller-owned uploads, five-photo listing limit, safe unreferenced-image cleanup, local/Supabase storage tests, and browser gallery/upload coverage |
 | Seller profile management | **PARTIALLY IMPLEMENTED** | Application profile is stored/read, but no edit/profile or payout/KYC onboarding flow exists |
 | Seller order management | **IMPLEMENTED BUT UNVERIFIED** | Seller list and guarded status transitions in `server/src/routes/orders.ts`; order tests cannot reach this path until transactions work |
 | Admin product/seller oversight APIs | **COMPLETE AND VERIFIED** | `server/src/routes/admin.ts`; corresponding tests pass |

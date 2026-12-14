@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import mongoose from 'mongoose';
 import { z } from 'zod';
-import { Product } from '../models/Product.js';
+import { getProductImageUrls, Product } from '../models/Product.js';
 import { SellerProfile } from '../models/SellerProfile.js';
 import { User } from '../models/User.js';
 import { asyncHandler } from '../middleware/asyncHandler.js';
@@ -22,10 +22,11 @@ const listSchema = z.object({
 type PublicSellerProfile = { displayName: string; status: string; address?: { city?: string; state?: string } | null };
 
 export function publicProduct(product: any, seller?: PublicSellerProfile) {
+  const images = getProductImageUrls(product);
   return {
     id: String(product._id), title: product.title, description: product.description,
     category: product.category, subcategory: product.subcategory || product.category, brand: product.brand || undefined, size: product.size,
-    condition: product.condition, pricePaise: product.pricePaise, imageUrls: product.imageUrls || [],
+    condition: product.condition, pricePaise: product.pricePaise, images, imageUrls: images, imageUrl: images[0],
     inventory: product.inventory, seller: String(product.seller), sellerDisplayName: seller?.displayName,
     sellerVerified: seller?.status === 'approved',
     sellerLocation: seller ? [seller.address?.city, seller.address?.state].filter(Boolean).join(', ') || undefined : undefined,

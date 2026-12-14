@@ -30,6 +30,7 @@ process.env.CLIENT_ORIGIN = 'http://127.0.0.1:3173';
 process.env.COOKIE_SECURE = 'false';
 process.env.PAYMENT_PROVIDER = 'disabled';
 process.env.CASHFREE_SANDBOX_ENABLED = 'false';
+process.env.IMAGE_STORAGE_PROVIDER = 'local';
 
 const [{ app }, { User }, { SellerProfile }, { Product }, { startInventoryRecoveryWorker }] = await Promise.all([
   import('../dist/app.js'),
@@ -48,6 +49,7 @@ await SellerProfile.create({
   status: 'approved', agreementVersion: 'test-v1', agreementAcceptedAt: new Date(),
 });
 const image = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="600" height="800"><rect width="100%" height="100%" fill="#ddd0bf"/><text x="50%" y="50%" text-anchor="middle" font-size="30">TEST FIXTURE</text></svg>');
+const secondImage = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="600" height="800"><rect width="100%" height="100%" fill="#c8d6cf"/><text x="50%" y="50%" text-anchor="middle" font-size="30">SECOND TEST FIXTURE</text></svg>');
 await Product.create(Array.from({ length: 13 }, (_, index) => ({
   seller: seller.id,
   title: index === 12 ? 'Blue cotton shirt fixture' : `Browser test listing ${index + 1}`,
@@ -55,7 +57,7 @@ await Product.create(Array.from({ length: 13 }, (_, index) => ({
   category: index % 2 ? 'womens' : 'mens', subcategory: index % 2 ? 'tops' : 'shirts',
   brand: index === 0 ? 'Fixture Brand' : 'Browser Fixture', size: index % 2 ? 'M' : 'L',
   condition: index % 3 ? 'excellent' : 'very_good', pricePaise: 100000 + index * 10000,
-  imageUrls: index === 12 ? [] : index === 11 ? ['/api/v1/uploads/111111111111111111111111/11111111-1111-4111-8111-111111111111.jpg'] : [image], inventory: 1, status: 'approved',
+  imageUrls: index === 12 ? [] : index === 11 ? ['/api/v1/uploads/111111111111111111111111/11111111-1111-4111-8111-111111111111.jpg'] : index === 0 ? [image, secondImage] : [image], inventory: 1, status: 'approved',
 })));
 
 let closing = false;

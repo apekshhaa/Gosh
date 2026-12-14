@@ -30,6 +30,7 @@ const registerSchema = registerCredentialsSchema.extend({ name: z.string().trim(
 const recoveryEmailSchema = z.object({ email: z.string().trim().email().max(254).transform((value) => value.toLowerCase()) }).strict();
 const emailTokenSchema = z.object({ token: z.string().min(32).max(128).regex(/^[A-Za-z0-9_-]+$/) }).strict();
 const resetPasswordSchema = emailTokenSchema.extend({ password: z.string().min(10).max(128) }).strict();
+const profileUpdateSchema = z.object({ name: z.string().trim().min(2).max(60) }).strict();
 const closeAccountSchema = z.object({ confirmationPhrase: z.literal('CLOSE MY ACCOUNT') }).strict();
 const TOKEN_ATTEMPT_LIMIT = 5;
 const TOKEN_COOLDOWN_MS = 60 * 1000;
@@ -293,6 +294,17 @@ authRouter.post('/logout', asyncHandler(async (req, res) => {
 
 authRouter.get('/me', requireAuth, asyncHandler(async (req, res) => {
   const user = await User.findById(req.authUser!.id);
+  if (!user) { res.status(401).json({ error: 'Account is unavailable' }); return; }
+  res.json({ user: publicUser(user) });
+}));
+
+authRouter.patch('/profile', requireAuth, asyncHandler(async (req, res) => {
+  const { name } = profileUpdateSchema.parse(req.body);
+  const user = await User.findOneAndUpdate(
+    { _id: req.authUser!.id, status: 'active' },
+    { $set: { name }, $inc: { activityVersion: 1 } },
+    { new: true, runValidators: true },
+  );
   if (!user) { res.status(401).json({ error: 'Account is unavailable' }); return; }
   res.json({ user: publicUser(user) });
 }));

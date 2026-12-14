@@ -15,9 +15,10 @@ interface HeaderProps {
   onToggleTheme: () => void;
   isAuthenticated: boolean;
   isAdmin: boolean;
+  userName?: string;
 }
 
-export default function Header({ currentView, setView, onSearch, searchQuery, cartCount, wishlistCount, theme, onToggleTheme, isAuthenticated, isAdmin }: HeaderProps) {
+export default function Header({ currentView, setView, onSearch, searchQuery, cartCount, wishlistCount, theme, onToggleTheme, isAuthenticated, isAdmin, userName }: HeaderProps) {
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [searchVal, setSearchVal] = useState(searchQuery);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
@@ -90,7 +91,7 @@ export default function Header({ currentView, setView, onSearch, searchQuery, ca
           <button onClick={() => go('about')} aria-current={currentView === 'about' ? 'page' : undefined} className={`min-h-8 text-[11px] font-semibold uppercase tracking-[0.15em] ${currentView === 'about' ? 'text-luxury-charcoal underline underline-offset-4' : 'text-luxury-gray'}`}>About GOSH</button>
           <button onClick={() => go('wishlist')} aria-current={currentView === 'wishlist' ? 'page' : undefined} className="min-h-8 text-[11px] font-semibold uppercase tracking-[0.15em] text-luxury-gray">Wishlist</button>
           <button onClick={() => go('orders')} aria-current={currentView === 'orders' ? 'page' : undefined} className="min-h-8 text-[11px] font-semibold uppercase tracking-[0.15em] text-luxury-gray">Orders</button>
-          <button onClick={() => go(isAuthenticated ? 'account' : 'login')} aria-current={currentView === 'account' || currentView === 'login' ? 'page' : undefined} className="min-h-8 text-[11px] font-semibold uppercase tracking-[0.15em] text-luxury-gray">{isAuthenticated ? 'Account' : 'Sign in'}</button>
+          <button onClick={() => go(isAuthenticated ? 'account' : 'login')} aria-current={currentView === 'account' || currentView === 'login' ? 'page' : undefined} className="min-h-8 max-w-48 truncate text-[11px] font-semibold uppercase tracking-[0.15em] text-luxury-gray">{isAuthenticated ? userName || 'Account' : 'Sign in'}</button>
           {isAdmin && <button onClick={() => go('admin')} aria-current={currentView === 'admin' ? 'page' : undefined} className="min-h-8 text-[11px] font-semibold uppercase tracking-[0.15em] text-luxury-gray">Admin</button>}
         </nav>
       </div>
@@ -114,7 +115,7 @@ export default function Header({ currentView, setView, onSearch, searchQuery, ca
         <motion.aside ref={menuRef} onKeyDown={trapMenuFocus} role="dialog" aria-modal="true" aria-label="Navigation menu" className="fixed inset-y-0 left-0 z-50 w-[min(85vw,22rem)] overflow-y-auto bg-luxury-sand p-6 shadow-2xl md:hidden" initial={{ x: '-100%' }} animate={{ x: 0 }} exit={{ x: '-100%' }} transition={{ type: 'spring', damping: 25, stiffness: 200 }}>
           <div className="flex items-center justify-between border-b border-luxury-border pb-4"><h2 className="font-serif text-xl">GOSH</h2><button onClick={closeMobileMenu} className="inline-flex h-11 w-11 items-center justify-center" aria-label="Close menu"><X className="h-5 w-5" /></button></div>
           <nav aria-label="Mobile navigation" className="mt-4 flex flex-col divide-y divide-luxury-border">
-            {([['home', 'Home'], ['shop', 'Shop all'], ['seller', 'Sell with GOSH'], ['wishlist', `Wishlist (${wishlistCount})`], ['cart', `Shopping bag (${cartCount})`], ['orders', 'My orders'], [isAuthenticated ? 'account' : 'login', isAuthenticated ? 'Account' : 'Sign in'], ...(isAdmin ? [['admin', 'Admin dashboard'] as [ViewState, string]] : []), ['about', 'About GOSH']] as [ViewState, string][]).map(([view, label]) => <button key={view} onClick={() => go(view)} className="min-h-12 py-3 text-left text-sm uppercase tracking-wider">{label}<ArrowRight className="float-right h-4 w-4" /></button>)}
+            {([['home', 'Home'], ['shop', 'Shop all'], ['seller', 'Sell with GOSH'], ['wishlist', `Wishlist (${wishlistCount})`], ['cart', `Shopping bag (${cartCount})`], ['orders', 'My orders'], [isAuthenticated ? 'account' : 'login', isAuthenticated ? userName || 'Account' : 'Sign in'], ...(isAdmin ? [['admin', 'Admin dashboard'] as [ViewState, string]] : []), ['about', 'About GOSH']] as [ViewState, string][]).map(([view, label]) => <button key={view} onClick={() => go(view)} className="min-h-12 py-3 text-left text-sm uppercase tracking-wider">{label}<ArrowRight className="float-right h-4 w-4" /></button>)}
           </nav>
         </motion.aside>
       </>}

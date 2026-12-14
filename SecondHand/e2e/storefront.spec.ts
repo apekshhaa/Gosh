@@ -2,15 +2,21 @@ import { expect, test } from '@playwright/test';
 import { mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 
-test('storefront loads real fixture images and keeps missing or failed photos in a sized fallback', async ({ page }) => {
+test('storefront loads fixture images and supports multi-photo product galleries', async ({ page }) => {
   const listingResponse = await page.request.get('http://127.0.0.1:4173/api/v1/products?limit=100&page=1');
   expect(listingResponse.ok()).toBe(true);
-  const listings = (await listingResponse.json()).products as Array<{ id: string; title: string; imageUrls: string[] }>;
+  const listings = (await listingResponse.json()).products as Array<{ id: string; title: string; images: string[]; imageUrls: string[]; imageUrl?: string }>;
   const imageListing = listings.find((item) => item.title === 'Browser test listing 1');
-  expect(imageListing?.imageUrls).toHaveLength(1);
+  expect(imageListing?.imageUrls).toHaveLength(2);
+  expect(imageListing?.images).toEqual(imageListing?.imageUrls);
+  expect(imageListing?.imageUrl).toBe(imageListing?.imageUrls[0]);
   const detailResponse = await page.request.get(`http://127.0.0.1:4173/api/v1/products/${imageListing!.id}`);
   expect(detailResponse.ok()).toBe(true);
-  expect((await detailResponse.json()).product.imageUrls).toEqual(imageListing!.imageUrls);
+  expect((await detailResponse.json()).product).toMatchObject({
+    images: imageListing!.imageUrls,
+    imageUrls: imageListing!.imageUrls,
+    imageUrl: imageListing!.imageUrls[0],
+  });
 
   const failedImages: string[] = [];
   page.on('requestfailed', (request) => { if (request.resourceType() === 'image') failedImages.push(request.url()); });
@@ -36,6 +42,12 @@ test('storefront loads real fixture images and keeps missing or failed photos in
   await expect.poll(() => page.locator('main img').first().evaluate((image: HTMLImageElement) => image.complete && image.naturalWidth > 0)).toBe(true);
   await expect.poll(() => page.getByRole('button', { name: 'View Product photo full screen' }).evaluate((button) => Number(getComputedStyle(button).opacity))).toBeGreaterThan(0.99);
   await page.screenshot({ path: 'test-results/screenshots/image-loading-product.png', fullPage: true, animations: 'disabled' });
+  await page.goto(`/products/${imageListing!.id}`);
+  await expect(page.getByRole('heading', { name: 'Browser test listing 1', exact: true })).toBeVisible();
+  const secondPhoto = page.getByRole('button', { name: 'Select photo 2 of 2 for Browser test listing 1' });
+  await expect(secondPhoto).toBeVisible();
+  await secondPhoto.click();
+  await expect(page.getByRole('button', { name: 'View Product photo 2 full screen' })).toBeVisible();
 });
 const widths = [
   { width: 1440, height: 1000 },
@@ -85,22 +97,27 @@ test('registration, account session, login/logout, wishlist and cart navigation'
   const email = `buyer-${Date.now()}@browser.test`;
   await page.goto('/register');
   await page.getByLabel('Name').fill('Browser Buyer');
-  await page.getByLabel('Email').fill('seller@browser.test');
+  await page.getByLabel('Email', { exact: true }).fill('seller@browser.test');
   await page.locator('input[type="password"]').fill('BrowserTest!2026');
   await page.getByRole('button', { name: 'Create buyer account' }).click();
   await expect(page.getByRole('alert')).toBeVisible();
-  await page.getByLabel('Email').fill(email);
+  await page.getByLabel('Email', { exact: true }).fill(email);
   await page.locator('input[type="password"]').fill('BrowserTest!2026');
   await page.getByRole('button', { name: 'Create buyer account' }).click();
   await expect(page).toHaveURL('/account');
   await expect(page.getByText(email, { exact: true })).toBeVisible();
+  await page.getByLabel('Your name').fill('Browser Buyer Updated');
+  await page.getByRole('button', { name: 'Save name' }).click();
+  await expect(page.getByRole('heading', { name: 'Hello, Browser Buyer Updated' })).toBeVisible();
+  await expect(page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Browser Buyer Updated' })).toBeVisible();
   await page.getByRole('button', { name: 'Sign out' }).click();
   await expect(page).toHaveURL('/');
-  await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Sign in' }).click();
-  await page.getByLabel('Email').fill(email);
+  await page.goto('/login');
+  await page.getByLabel('Email', { exact: true }).fill(email);
   await page.locator('input[type="password"]').fill('BrowserTest!2026');
   await page.locator('#main-content').getByRole('button', { name: 'Sign in' }).click();
   await expect(page).toHaveURL('/account');
+  await expect(page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Browser Buyer Updated' })).toBeVisible();
 
   await page.goto('/shop');
   await page.getByRole('button', { name: 'Add to wishlist' }).first().click();
@@ -112,7 +129,7 @@ test('registration, account session, login/logout, wishlist and cart navigation'
 
 test('seller studio navigation and mobile navigation dialog', async ({ page }) => {
   await page.goto('/login');
-  await page.getByLabel('Email').fill('seller@browser.test');
+  await page.getByLabel('Email', { exact: true }).fill('seller@browser.test');
   await page.locator('input[type="password"]').fill('BrowserTest!2026');
   await page.locator('#main-content').getByRole('button', { name: 'Sign in' }).click();
   await expect(page).toHaveURL('/account');
@@ -134,46 +151,51 @@ test('seller studio navigation and mobile navigation dialog', async ({ page }) =
   await expect(trigger).toBeFocused();
 });
 
-test('seller uploads a photo, displays it, and keeps it when editing without a replacement', async ({ page }) => {
-  let uploadedImageUrl: string | undefined;
+test('seller uploads multiple photos, displays them, and keeps them when editing', async ({ page }) => {
+  const uploadedImageUrls: string[] = [];
   try {
     await page.goto('/login');
-    await page.getByLabel('Email').fill('seller@browser.test');
+    await page.getByLabel('Email', { exact: true }).fill('seller@browser.test');
     await page.locator('input[type="password"]').fill('BrowserTest!2026');
     await page.locator('#main-content').getByRole('button', { name: 'Sign in' }).click();
     await expect(page).toHaveURL('/account');
     await page.goto('/seller');
 
-    const title = `Uploaded photo ${Date.now()}`;
+    const title = `Uploaded photos ${Date.now()}`;
     await page.getByLabel('Title').fill(title);
     await page.getByLabel('Description').fill('A photo upload fixture for the isolated browser suite.');
     await page.getByLabel('Price (₹)').fill('125.50');
-    await page.getByLabel('Photo (JPEG, PNG, WebP; max 5 MB)').setInputFiles('assets/images/black_top.jpeg');
-    const uploadResponsePromise = page.waitForResponse((response) =>
-      response.url().includes('/api/v1/seller/products/images') && response.status() === 201,
-    );
+    await page.getByLabel(/Photos \(0\/5/).setInputFiles(['assets/images/black_top.jpeg', 'assets/images/black_top.jpeg']);
+    await expect(page.getByRole('region', { name: 'Preview and arrange listing photos' }).getByRole('button', { name: /Remove photo/ })).toHaveCount(2);
+    const uploadResponsePromises = Array.from({ length: 2 }, () => page.waitForResponse((response) =>
+      response.url().includes('/api/v1/seller/products/images') && response.request().method() === 'POST' && response.status() === 201,
+    ));
     await page.getByRole('button', { name: 'Submit for review' }).click();
-    const uploadResult = await (await uploadResponsePromise).json() as { imageUrl: string };
-    uploadedImageUrl = uploadResult.imageUrl;
+    const uploadResults = await Promise.all(uploadResponsePromises);
+    uploadedImageUrls.push(...await Promise.all(uploadResults.map(async (response) => (await response.json() as { imageUrl: string }).imageUrl)));
 
     const listing = page.getByRole('listitem').filter({ hasText: title });
     const photo = listing.locator('img');
     await expect(photo).toBeVisible();
     await expect.poll(() => photo.evaluate((image: HTMLImageElement) => image.complete && image.naturalWidth > 0)).toBe(true);
-    expect(uploadedImageUrl).toMatch(/^\/api\/v1\/uploads\//);
-    const imageResponse = await page.request.get(`http://127.0.0.1:4173${uploadedImageUrl}`);
-    expect(imageResponse.status()).toBe(200);
-    expect(imageResponse.headers()['cross-origin-resource-policy']).toBe('cross-origin');
+    expect(uploadedImageUrls).toHaveLength(2);
+    for (const uploadedImageUrl of uploadedImageUrls) {
+      expect(uploadedImageUrl).toMatch(/^\/api\/v1\/uploads\//);
+      const imageResponse = await page.request.get(`http://127.0.0.1:4173${uploadedImageUrl}`);
+      expect(imageResponse.status()).toBe(200);
+      expect(imageResponse.headers()['cross-origin-resource-policy']).toBe('cross-origin');
+    }
     const initialSource = await photo.getAttribute('src');
     expect(initialSource).toBeTruthy();
 
     await listing.getByRole('button', { name: 'Edit' }).click();
-    await page.getByLabel('Description').fill('Updated details while retaining the original product photo.');
+    await expect(page.getByRole('region', { name: 'Preview and arrange listing photos' }).getByRole('button', { name: /Remove photo/ })).toHaveCount(2);
+    await page.getByLabel('Description').fill('Updated details while retaining the original product photos.');
     await page.getByRole('button', { name: 'Update listing' }).click();
     const updatedListing = page.getByRole('listitem').filter({ hasText: title });
     await expect(updatedListing.locator('img')).toHaveAttribute('src', initialSource!);
   } finally {
-    if (uploadedImageUrl) {
+    for (const uploadedImageUrl of uploadedImageUrls) {
       const match = uploadedImageUrl.match(/^\/api\/v1\/uploads\/([a-f\d]{24})\/([a-f\d-]{36}\.(?:jpg|png|webp))$/i);
       if (match) await rm(path.join('server', 'uploads', match[1]!, match[2]!), { force: true });
     }

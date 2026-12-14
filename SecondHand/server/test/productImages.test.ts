@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   getLocalProductImagePath,
+  deleteProductImage,
   isProductImageOwnedBy,
   storeProductImage,
   type ProductImageStorageSettings,
@@ -72,5 +73,41 @@ describe('product image storage', () => {
       supabaseSettings,
       { fetcher },
     )).rejects.toMatchObject({ status: 503, message: 'Image storage is unavailable; try again later' });
+  });
+
+  it('deletes an owned local image and treats a repeated cleanup as successful', async () => {
+    const localDirectory = await mkdtemp(path.join(os.tmpdir(), 'gosh-product-images-'));
+    temporaryDirectories.push(localDirectory);
+    const imageUrl = await storeProductImage(ownerId, Buffer.from('local-image-bytes'), 'image/png', { provider: 'local' }, { localDirectory });
+    const imagePath = getLocalProductImagePath(ownerId, imageUrl.split('/').pop()!, localDirectory);
+
+    await deleteProductImage(imageUrl, ownerId, { provider: 'local' }, { localDirectory });
+    await expect(readFile(imagePath)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(deleteProductImage(imageUrl, ownerId, { provider: 'local' }, { localDirectory })).resolves.toBeUndefined();
+    await expect(deleteProductImage(imageUrl, '1123456789abcdef01234567', { provider: 'local' }, { localDirectory })).rejects.toThrow(TypeError);
+  });
+
+  it('deletes an owned Supabase object using the configured service credentials', async () => {
+    const fetcher = vi.fn<typeof fetch>(async () => new Response(null, { status: 200 }));
+    const imageUrl = `https://gosh-project.supabase.co/storage/v1/object/public/product-images/${ownerId}/12345678-1234-1234-1234-123456789abc.png`;
+
+    await deleteProductImage(imageUrl, ownerId, supabaseSettings, { fetcher });
+
+    expect(fetcher).toHaveBeenCalledOnce();
+    const [requestUrl, requestInit] = fetcher.mock.calls[0]!;
+    expect((requestUrl as URL).pathname).toBe(`/storage/v1/object/product-images/${ownerId}/12345678-1234-1234-1234-123456789abc.png`);
+    expect(requestInit?.method).toBe('DELETE');
+    expect(requestInit?.headers).toMatchObject({
+      Authorization: 'Bearer server-only-test-key',
+      apikey: 'server-only-test-key',
+    });
+  });
+
+  it('surfaces rejected Supabase image cleanup as unavailable', async () => {
+    const fetcher = vi.fn<typeof fetch>(async () => new Response(null, { status: 403 }));
+    const imageUrl = `https://gosh-project.supabase.co/storage/v1/object/public/product-images/${ownerId}/12345678-1234-1234-1234-123456789abc.png`;
+
+    await expect(deleteProductImage(imageUrl, ownerId, supabaseSettings, { fetcher }))
+      .rejects.toMatchObject({ status: 503, message: 'Image storage is unavailable; try again later' });
   });
 });

@@ -8,22 +8,26 @@ import { User } from '../models/User.js';
 import { env } from '../config/env.js';
 import { z } from 'zod';
 import rateLimit from 'express-rate-limit';
-import { isProductImageOwnedBy, storeProductImage } from '../storage/productImages.js';
+import { deleteProductImage, isProductImageOwnedBy, storeProductImage } from '../storage/productImages.js';
 import { inTransaction } from '../orders/inventory.js';
 
 export const sellerRouter = Router();
-const productInput = z.object({
+const productFields = z.object({
   title: z.string().trim().min(2).max(160), description: z.string().trim().min(10).max(5000),
   category: z.string().trim().min(1).max(80), subcategory: z.string().trim().min(1).max(80), brand: z.string().trim().max(100).optional(),
   size: z.string().trim().min(1).max(30), condition: z.enum(['pristine', 'excellent', 'very_good', 'good']),
   pricePaise: z.number().int().safe().min(1),
-  imageUrls: z.array(z.string().trim().min(1).max(2048)).max(10).default([]),
+  images: z.array(z.string().trim().min(1).max(2048)).max(5).optional(),
+  imageUrls: z.array(z.string().trim().min(1).max(2048)).max(5).optional(),
+  imageUrl: z.string().trim().min(1).max(2048).optional(),
   inventory: z.number().int().safe().min(1).default(1),
 }).strict();
-const productPatch = productInput.partial().strict();
+const productInput = productFields.superRefine(validateImageAliases);
+const productPatch = productFields.partial().superRefine(validateImageAliases);
 const productIdSchema = z.string().regex(/^[a-f\d]{24}$/i, 'Invalid product id');
 const listingQuerySchema = z.object({ status: z.enum(['draft', 'pending_review', 'approved', 'rejected', 'sold', 'removed']).optional(), page: z.coerce.number().int().min(1).max(100000).default(1), limit: z.coerce.number().int().min(1).max(100).default(25) });
 const imageInput = z.object({ image: z.string().max(7_000_000) }).strict();
+const imageCleanupInput = z.object({ imageUrls: z.array(z.string().trim().min(1).max(2048)).min(1).max(10) }).strict();
 const listingLimiter = rateLimit({ windowMs: 60 * 60 * 1000, limit: 60, standardHeaders: 'draft-8', legacyHeaders: false, skip: () => env.NODE_ENV === 'test', message: { error: 'Too many listing changes. Please try again later.' } });
 const addressSchema = z.object({
   line1: z.string().trim().min(3).max(200),
@@ -109,8 +113,27 @@ sellerRouter.post('/products/images', ...approvedSeller, listingLimiter, asyncHa
   res.status(201).json({ imageUrl });
 }));
 
+sellerRouter.delete('/products/images', ...approvedSeller, listingLimiter, asyncHandler(async (req, res) => {
+  const { imageUrls } = imageCleanupInput.parse(req.body);
+  if (imageUrls.some((url) => !isProductImageOwnedBy(url, req.authUser!.id))) {
+    res.status(400).json({ error: 'Product images must be owned by the current seller' });
+    return;
+  }
+  const productsUsingImages = await Product.find({
+    $or: [{ images: { $in: imageUrls } }, { imageUrls: { $in: imageUrls } }, { imageUrl: { $in: imageUrls } }],
+  }).select('images imageUrls imageUrl').lean();
+  const referencedUrls = new Set(productsUsingImages.flatMap((product) => [
+    ...(product.images || []),
+    ...(product.imageUrls || []),
+    ...(product.imageUrl ? [product.imageUrl] : []),
+  ]));
+  const unusedUrls = imageUrls.filter((url) => !referencedUrls.has(url));
+  for (const url of unusedUrls) await deleteProductImage(url, req.authUser!.id);
+  res.json({ deleted: unusedUrls.length, stillInUse: imageUrls.length - unusedUrls.length });
+}));
+
 sellerRouter.post('/products', ...approvedSeller, listingLimiter, asyncHandler(async (req, res) => {
-  const input = productInput.parse(req.body);
+  const input = normalizeProductImages(productInput.parse(req.body));
   const imageError = validateOwnedImages(input.imageUrls, req.authUser!.id);
   if (imageError) { res.status(imageError.status).json({ error: imageError.message }); return; }
   const product = await inTransaction(async (session) => {
@@ -128,8 +151,8 @@ sellerRouter.post('/products', ...approvedSeller, listingLimiter, asyncHandler(a
 
 sellerRouter.patch('/products/:id', ...approvedSeller, listingLimiter, requireProductOwner, asyncHandler(async (req, res) => {
   const id = productIdSchema.parse(req.params.id);
-  const input = productPatch.parse(req.body);
-  if (input.imageUrls) {
+  const input = normalizeProductPatch(productPatch.parse(req.body));
+  if (input.imageUrls !== undefined) {
     const imageError = validateOwnedImages(input.imageUrls, req.authUser!.id);
     if (imageError) { res.status(imageError.status).json({ error: imageError.message }); return; }
   }
@@ -180,4 +203,28 @@ function detectImageType(bytes: Buffer): 'image/jpeg' | 'image/png' | 'image/web
 function validateOwnedImages(imageUrls: string[], userId: string): { status: 400; message: string } | null {
   if (imageUrls.some((url) => !isProductImageOwnedBy(url, userId))) return { status: 400, message: 'Product images must be uploaded by the current seller' };
   return null;
+}
+
+function validateImageAliases(
+  input: { images?: string[]; imageUrls?: string[]; imageUrl?: string },
+  context: z.RefinementCtx,
+) {
+  if (input.images && input.imageUrls && input.images.join('\0') !== input.imageUrls.join('\0')) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ['images'], message: 'images and imageUrls must contain the same URLs' });
+  }
+  const urls = input.images ?? input.imageUrls;
+  if (input.imageUrl !== undefined && urls !== undefined && urls[0] !== input.imageUrl) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ['imageUrl'], message: 'imageUrl must match the first image' });
+  }
+}
+
+function normalizeProductImages<T extends { images?: string[]; imageUrls?: string[]; imageUrl?: string }>(input: T) {
+  const imageUrls = input.images ?? input.imageUrls ?? (input.imageUrl ? [input.imageUrl] : []);
+  return { ...input, images: imageUrls, imageUrls, imageUrl: imageUrls[0] };
+}
+
+function normalizeProductPatch<T extends { images?: string[]; imageUrls?: string[]; imageUrl?: string }>(input: T) {
+  if (input.images === undefined && input.imageUrls === undefined && input.imageUrl === undefined) return input;
+  const imageUrls = input.images ?? input.imageUrls ?? (input.imageUrl ? [input.imageUrl] : []);
+  return { ...input, images: imageUrls, imageUrls, imageUrl: imageUrls[0] };
 }

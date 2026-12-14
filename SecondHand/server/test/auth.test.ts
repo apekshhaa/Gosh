@@ -27,6 +27,7 @@ afterEach(async () => { vi.restoreAllMocks(); await Promise.all(Object.values(mo
 afterAll(async () => { await mongoose.disconnect(); if (mongo) await mongo.stop(); });
 
 const apiPost = (path: string) => request(app).post(path).set('Origin', 'http://localhost:3000');
+const apiPatch = (path: string) => request(app).patch(path).set('Origin', 'http://localhost:3000');
 const apiDelete = (path: string) => request(app).delete(path).set('Origin', 'http://localhost:3000');
 const applicationBody = {
   displayName: 'Asha’s Closet',
@@ -119,6 +120,33 @@ describe('authentication', () => {
     const me = await request(app).get('/api/v1/users/me').set('Cookie', registered.headers['set-cookie']);
     expect(me.status).toBe(200);
     expect(me.body.user.email).toBe('asha@example.com');
+  });
+
+  it('updates the authenticated display name after trimming without invalidating the session', async () => {
+    const registered = await register('profile-name@example.com');
+    const updated = await apiPatch('/api/v1/auth/profile')
+      .set('Cookie', registered.cookie)
+      .send({ name: '  Asha Rao  ' });
+
+    expect(updated.status).toBe(200);
+    expect(updated.body.user).toMatchObject({ id: registered.user.id, name: 'Asha Rao', email: 'profile-name@example.com' });
+    const me = await request(app).get('/api/v1/auth/me').set('Cookie', registered.cookie);
+    expect(me.status).toBe(200);
+    expect(me.body.user.name).toBe('Asha Rao');
+  });
+
+  it('requires authentication and enforces the display-name length and payload shape', async () => {
+    const anonymous = await apiPatch('/api/v1/auth/profile').send({ name: 'Asha Rao' });
+    const registered = await register('profile-validation@example.com');
+    const tooShort = await apiPatch('/api/v1/auth/profile').set('Cookie', registered.cookie).send({ name: ' A ' });
+    const tooLong = await apiPatch('/api/v1/auth/profile').set('Cookie', registered.cookie).send({ name: 'A'.repeat(61) });
+    const extraField = await apiPatch('/api/v1/auth/profile').set('Cookie', registered.cookie).send({ name: 'Asha Rao', role: 'admin' });
+
+    expect(anonymous.status).toBe(401);
+    expect(tooShort.status).toBe(400);
+    expect(tooLong.status).toBe(400);
+    expect(extraField.status).toBe(400);
+    expect((await User.findById(registered.user.id))?.name).toBe('Test Applicant');
   });
 
   it('rejects duplicate registrations', async () => {

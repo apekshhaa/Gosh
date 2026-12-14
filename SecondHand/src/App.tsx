@@ -365,7 +365,7 @@ export default function App() {
         <button onClick={() => setView('seller')} className="min-h-6 font-semibold underline underline-offset-2">Sell with GOSH</button><span aria-hidden="true">·</span>
         <a href="https://wa.me/917338546697" target="_blank" rel="noreferrer" className="min-h-6 underline underline-offset-2">WhatsApp 7338546697</a>
       </div>
-      <Header currentView={currentView} setView={setView} onSearch={(query) => { onSearch(query); setView('shop'); }} searchQuery={searchQuery} cartCount={visibleCart.length} wishlistCount={visibleWishlist.length} theme={theme} onToggleTheme={toggleTheme} isAuthenticated={Boolean(authUser)} isAdmin={authUser?.role === 'admin'} />
+      <Header currentView={currentView} setView={setView} onSearch={(query) => { onSearch(query); setView('shop'); }} searchQuery={searchQuery} cartCount={visibleCart.length} wishlistCount={visibleWishlist.length} theme={theme} onToggleTheme={toggleTheme} isAuthenticated={Boolean(authUser)} isAdmin={authUser?.role === 'admin'} userName={authUser?.name} />
       {notice && <div role="status" aria-live="polite" className="fixed right-4 top-28 z-[70] max-w-sm border border-luxury-border bg-luxury-sand px-4 py-3 text-sm shadow-lg">{notice}</div>}
       <main className="flex-grow" id="main-content" tabIndex={-1}>
         {invalidRoute ? (
@@ -406,7 +406,7 @@ export default function App() {
               {currentView === 'forgot-password' && <ForgotPasswordView setView={setView} />}
               {currentView === 'reset-password' && <ResetPasswordView setView={setView} />}
               {currentView === 'verify-email' && <VerifyEmailView setView={setView} onVerified={setAuthUser} />}
-              {currentView === 'account' && <BuyerAccountView user={authUser} loading={authLoading} setView={setView} onLogout={() => { void signOut(); }} onAccountClosed={(message) => { setAuthUser(null); setNotice(message); setView('login'); }} />}
+              {currentView === 'account' && <BuyerAccountView user={authUser} loading={authLoading} setView={setView} onLogout={() => { void signOut(); }} onUserUpdate={setAuthUser} onAccountClosed={(message) => { setAuthUser(null); setNotice(message); setView('login'); }} />}
               {currentView === 'about' && <AboutView setView={setView} />}
               {currentView === 'seller' && <SellerStudioView setView={setView} onSessionChange={setAuthUser} />}
               {currentView === 'seller-storefront' && <SellerStorefrontView slug={sellerSlug} products={catalogProducts} dataState={apiState} onRetry={() => setRetryProducts((value) => value + 1)} setView={setView} setSelectedProduct={setSelectedProduct} wishlist={wishlist} onToggleWishlist={toggleWishlist} />}

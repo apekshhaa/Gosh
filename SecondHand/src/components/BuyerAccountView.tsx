@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { AlertTriangle, CheckCircle2, Mail, ShieldAlert, X } from 'lucide-react';
+import { apiRequest } from '../api/client';
 import type { AuthUser, ViewState } from '../types';
 import {
   ACCOUNT_CLOSURE_PHRASE,
@@ -23,7 +24,11 @@ type ClosureFeedback =
   | { kind: 'unavailable'; message: string }
   | { kind: 'closed'; message: string };
 
-export default function BuyerAccountView({ user, loading, setView, onLogout, onAccountClosed }: { user: AuthUser | null; loading: boolean; setView: (view: ViewState) => void; onLogout: () => void; onAccountClosed: (message: string) => void }) {
+export default function BuyerAccountView({ user, loading, setView, onLogout, onUserUpdate, onAccountClosed }: { user: AuthUser | null; loading: boolean; setView: (view: ViewState) => void; onLogout: () => void; onUserUpdate: (user: AuthUser) => void; onAccountClosed: (message: string) => void }) {
+  const [profileName, setProfileName] = useState(user?.name ?? '');
+  const [profileBusy, setProfileBusy] = useState(false);
+  const [profileMessage, setProfileMessage] = useState('');
+  const [profileError, setProfileError] = useState('');
   const [resendBusy, setResendBusy] = useState(false);
   const [resendCooldown, setResendCooldown] = useState(0);
   const [verificationFeedback, setVerificationFeedback] = useState<VerificationFeedback>({ kind: 'idle' });
@@ -34,6 +39,8 @@ export default function BuyerAccountView({ user, loading, setView, onLogout, onA
   const [closureFeedback, setClosureFeedback] = useState<ClosureFeedback>({ kind: 'idle' });
   const closeTriggerRef = useRef<HTMLButtonElement>(null);
   const modalRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => setProfileName(user?.name ?? ''), [user?.id, user?.name]);
 
   useEffect(() => {
     if (resendCooldown <= 0) return;
@@ -88,6 +95,27 @@ export default function BuyerAccountView({ user, loading, setView, onLogout, onA
       setVerificationFeedback({ kind: 'error', message: 'Verification email could not be requested right now.' });
     } finally {
       setResendBusy(false);
+    }
+  };
+
+  const handleProfileSave = async (event: FormEvent) => {
+    event.preventDefault();
+    if (profileBusy) return;
+    setProfileBusy(true);
+    setProfileMessage('');
+    setProfileError('');
+    try {
+      const result = await apiRequest<{ user: AuthUser }>('/auth/profile', {
+        method: 'PATCH',
+        body: JSON.stringify({ name: profileName }),
+      });
+      onUserUpdate(result.user);
+      setProfileName(result.user.name);
+      setProfileMessage('Your display name has been updated.');
+    } catch (cause) {
+      setProfileError(cause instanceof Error ? cause.message : 'Your display name could not be updated.');
+    } finally {
+      setProfileBusy(false);
     }
   };
 
@@ -147,6 +175,22 @@ export default function BuyerAccountView({ user, loading, setView, onLogout, onA
       {(user.role === 'seller' || user.role === 'admin') && <AccountLink title="Seller Studio" description="Manage seller listings and orders." onClick={() => setView('seller')} />}
       {user.role === 'admin' && <AccountLink title="Admin dashboard" description="Open marketplace administration." onClick={() => setView('admin')} />}
     </div>
+
+    <form onSubmit={(event) => void handleProfileSave(event)} className="mt-8 border border-luxury-border p-5 sm:p-7">
+      <h2 className="font-serif text-xl">Display name</h2>
+      <p className="mt-2 text-sm leading-6 text-luxury-gray">This name appears in your account and GOSH navigation.</p>
+      <div className="mt-4 flex flex-wrap items-end gap-3">
+        <label htmlFor="account-display-name" className="grid min-w-56 flex-1 gap-2 text-xs uppercase tracking-wider text-luxury-gray">
+          Your name
+          <input id="account-display-name" name="name" required minLength={2} maxLength={60} value={profileName} onChange={(event) => setProfileName(event.target.value)} disabled={profileBusy} className="min-h-11 border border-luxury-border bg-transparent px-3 text-sm normal-case text-luxury-charcoal" />
+        </label>
+        <button type="submit" disabled={profileBusy || profileName.trim().length < 2 || profileName.trim() === user.name} className="min-h-11 bg-luxury-charcoal px-5 text-xs font-semibold uppercase tracking-wider text-white disabled:opacity-50">
+          {profileBusy ? 'Saving…' : 'Save name'}
+        </button>
+      </div>
+      {profileMessage && <p role="status" className="mt-3 text-sm text-emerald-800">{profileMessage}</p>}
+      {profileError && <p role="alert" className="mt-3 text-sm text-red-800">{profileError}</p>}
+    </form>
 
     <section aria-labelledby="email-verification-heading" className="mt-10 border border-luxury-border p-5 sm:p-7">
       <div className="flex flex-wrap items-start justify-between gap-4">

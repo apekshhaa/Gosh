@@ -12,7 +12,8 @@ const MIN_IMAGE_BYTES = 16;
 
 type Account = { id: string; name: string; email: string; role: 'buyer' | 'seller' | 'admin' };
 type SellerApplication = { status: 'pending' | 'approved' | 'rejected' | 'suspended'; rejectionReason?: string };
-type Listing = { _id: string; title: string; description: string; category: string; subcategory: string; brand?: string; size: string; condition: string; pricePaise: number; inventory: number; imageUrls: string[]; status: string; rejectionReason?: string };
+type Listing = { _id: string; title: string; description: string; category: string; subcategory: string; brand?: string; size: string; condition: string; pricePaise: number; inventory: number; images?: string[]; imageUrls?: string[]; imageUrl?: string; status: string; rejectionReason?: string };
+type ListingImage = { key: string; file?: File; storedUrl?: string; previewUrl: string };
 
 export default function SellerStudioView({ setView, onSessionChange }: { setView: (view: ViewState) => void; onSessionChange?: (account: Account | null) => void }) {
   const [account, setAccount] = useState<Account | null>(null);
@@ -29,24 +30,29 @@ export default function SellerStudioView({ setView, onSessionChange }: { setView
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [name, setName] = useState('');
-  const [form, setForm] = useState({ title: '', description: '', category: 'womens', subcategory: 'tops', brand: '', size: 'M', condition: 'excellent', price: '', inventory: '1', image: null as File | null });
+  const [form, setForm] = useState({ title: '', description: '', category: 'womens', subcategory: 'tops', brand: '', size: 'M', condition: 'excellent', price: '', inventory: '1' });
   const [editId, setEditId] = useState('');
-  const [localPreviewUrl, setLocalPreviewUrl] = useState('');
+  const [listingImages, setListingImages] = useState<ListingImage[]>([]);
+  const listingImagesRef = useRef<ListingImage[]>([]);
+  const imageKeyRef = useRef(0);
   const [imageError, setImageError] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [applicationForm, setApplicationForm] = useState({ displayName: '', legalName: '', line1: '', city: '', state: '', postalCode: '', country: 'IN', agreementAccepted: false });
 
-  useEffect(() => {
-    if (!form.image) {
-      setLocalPreviewUrl('');
-      return;
+  const replaceListingImages = (next: ListingImage[]) => {
+    const retainedKeys = new Set(next.map((image) => image.key));
+    for (const previous of listingImagesRef.current) {
+      if (previous.file && !retainedKeys.has(previous.key)) URL.revokeObjectURL(previous.previewUrl);
     }
-    const objectUrl = URL.createObjectURL(form.image);
-    setLocalPreviewUrl(objectUrl);
-    return () => {
-      URL.revokeObjectURL(objectUrl);
-    };
-  }, [form.image]);
+    listingImagesRef.current = next;
+    setListingImages(next);
+  };
+
+  useEffect(() => () => {
+    for (const image of listingImagesRef.current) {
+      if (image.file) URL.revokeObjectURL(image.previewUrl);
+    }
+  }, []);
 
   const editingListing = useMemo(
     () => (editId ? listings.find((listing) => listing._id === editId) || null : null),
@@ -86,37 +92,40 @@ export default function SellerStudioView({ setView, onSessionChange }: { setView
 
   useEffect(() => { void loadAccount(); }, [loadAccount]);
 
-  const clearSelectedFile = () => {
-    setForm((current) => ({ ...current, image: null }));
-    setImageError('');
+  const handleFilesChange = (files: FileList | null) => {
+    const selected = Array.from(files || []);
+    const remainingSlots = Math.max(0, 5 - listingImages.length);
+    const nextImages: ListingImage[] = [];
+    const errors: string[] = [];
+    for (const file of selected) {
+      if (nextImages.length >= remainingSlots) {
+        errors.push('A listing can have no more than 5 photos.');
+        break;
+      }
+      if (!ALLOWED_IMAGE_TYPES.has(file.type)) {
+        errors.push(`${file.name}: choose a JPEG, PNG, or WebP image.`);
+        continue;
+      }
+      if (file.size < MIN_IMAGE_BYTES || file.size > MAX_IMAGE_BYTES) {
+        errors.push(`${file.name}: image must be between 16 bytes and 5 MB.`);
+        continue;
+      }
+      nextImages.push({
+        key: `upload-${imageKeyRef.current++}`,
+        file,
+        previewUrl: URL.createObjectURL(file),
+      });
+    }
+    replaceListingImages([...listingImages, ...nextImages]);
+    setImageError(errors.join(' '));
     if (fileInputRef.current) fileInputRef.current.value = '';
-  };
-
-  const handleFileChange = (file: File | null) => {
-    setImageError('');
-    if (!file) {
-      setForm((current) => ({ ...current, image: null }));
-      return;
-    }
-    if (!ALLOWED_IMAGE_TYPES.has(file.type)) {
-      setImageError('Image must be a JPEG, PNG, or WebP file.');
-      setForm((current) => ({ ...current, image: null }));
-      if (fileInputRef.current) fileInputRef.current.value = '';
-      return;
-    }
-    if (file.size < MIN_IMAGE_BYTES || file.size > MAX_IMAGE_BYTES) {
-      setImageError('Image must be between 16 bytes and 5 MB.');
-      setForm((current) => ({ ...current, image: null }));
-      if (fileInputRef.current) fileInputRef.current.value = '';
-      return;
-    }
-    setForm((current) => ({ ...current, image: file }));
   };
 
   const resetListingForm = () => {
     setEditId('');
     setImageError('');
-    setForm({ title: '', description: '', category: 'womens', subcategory: 'tops', brand: '', size: 'M', condition: 'excellent', price: '', inventory: '1', image: null });
+    setForm({ title: '', description: '', category: 'womens', subcategory: 'tops', brand: '', size: 'M', condition: 'excellent', price: '', inventory: '1' });
+    replaceListingImages([]);
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
@@ -162,25 +171,54 @@ export default function SellerStudioView({ setView, onSessionChange }: { setView
 
   const createListing = async (event: React.FormEvent) => {
     event.preventDefault(); setBusy(true); setError(''); setMessage('');
+    let listingSaved = false;
+    const uploadedUrls: string[] = [];
     try {
-      let imageUrls = editId ? listings.find((listing) => listing._id === editId)?.imageUrls || [] : [];
-      if (form.image) {
-        if (form.image.size > MAX_IMAGE_BYTES) throw new Error('Choose an image smaller than 5 MB.');
-        const image = await fileAsDataUrl(form.image);
-        const uploaded = await apiRequest<{ imageUrl: string }>('/seller/products/images', { method: 'POST', body: JSON.stringify({ image }) });
-        imageUrls = [uploaded.imageUrl];
+      if (listingImages.length > 5) throw new Error('A listing can have no more than 5 photos.');
+      const imageUrls: string[] = [];
+      for (const listingImage of listingImages) {
+        if (listingImage.file) {
+          const image = await fileAsDataUrl(listingImage.file);
+          const uploaded = await apiRequest<{ imageUrl: string }>('/seller/products/images', { method: 'POST', body: JSON.stringify({ image }) });
+          uploadedUrls.push(uploaded.imageUrl);
+          imageUrls.push(uploaded.imageUrl);
+        } else if (listingImage.storedUrl) {
+          imageUrls.push(listingImage.storedUrl);
+        }
       }
-      const body = { title: form.title, description: form.description, category: form.category, subcategory: form.subcategory, brand: form.brand || undefined, size: form.size, condition: form.condition, pricePaise: Math.round(Number(form.price) * 100), inventory: Math.max(1, Math.trunc(Number(form.inventory))), imageUrls };
+      const body = { title: form.title, description: form.description, category: form.category, subcategory: form.subcategory, brand: form.brand || undefined, size: form.size, condition: form.condition, pricePaise: Math.round(Number(form.price) * 100), inventory: Math.max(1, Math.trunc(Number(form.inventory))), images: imageUrls };
       if (editId) {
         await apiRequest(`/seller/products/${editId}`, { method: 'PATCH', body: JSON.stringify(body) });
-        setMessage('Listing updated and submitted for review.');
       } else {
         await apiRequest('/seller/products', { method: 'POST', body: JSON.stringify(body) });
-        setMessage('Listing submitted for review. It will appear in the collection after approval.');
       }
+      listingSaved = true;
+      const oldUrls = editingListing ? getListingImageUrls(editingListing) : [];
+      const removedUrls = oldUrls.filter((url) => !imageUrls.includes(url));
+      let cleanupMessage = '';
+      if (removedUrls.length) {
+        try {
+          await apiRequest('/seller/products/images', { method: 'DELETE', body: JSON.stringify({ imageUrls: removedUrls }) });
+        } catch {
+          cleanupMessage = ' Some removed photos could not be cleaned up; they are no longer attached to this listing.';
+        }
+      }
+      setMessage(editId
+        ? `Listing updated and submitted for review.${cleanupMessage}`
+        : `Listing submitted for review. It will appear in the collection after approval.${cleanupMessage}`);
       resetListingForm();
       await loadAccount();
-    } catch (cause) { setError(cause instanceof Error ? cause.message : 'Listing could not be submitted.'); }
+    } catch (cause) {
+      let errorMessage = cause instanceof Error ? cause.message : 'Listing could not be submitted.';
+      if (!listingSaved && uploadedUrls.length) {
+        try {
+          await apiRequest('/seller/products/images', { method: 'DELETE', body: JSON.stringify({ imageUrls: uploadedUrls }) });
+        } catch {
+          errorMessage += ' Uploaded photos could not be cleaned up automatically.';
+        }
+      }
+      setError(errorMessage);
+    }
     finally { setBusy(false); }
   };
 
@@ -205,8 +243,12 @@ export default function SellerStudioView({ setView, onSessionChange }: { setView
       condition: listing.condition,
       price: (listing.pricePaise / 100).toFixed(2),
       inventory: String(listing.inventory ?? 1),
-      image: null,
     });
+    replaceListingImages(getListingImageUrls(listing).map((storedUrl, index) => ({
+      key: `stored-${listing._id}-${index}`,
+      storedUrl,
+      previewUrl: resolveProductImageUrl(storedUrl),
+    })));
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -320,13 +362,14 @@ export default function SellerStudioView({ setView, onSessionChange }: { setView
             <label className="grid gap-2 text-xs uppercase tracking-wider text-luxury-gray">Inventory<input required type="number" min="1" step="1" value={form.inventory} onChange={(event) => setForm({ ...form, inventory: event.target.value })} className="min-h-11 w-full border border-luxury-border bg-transparent px-3 text-sm normal-case text-luxury-charcoal" /></label>
             <div className="grid gap-2">
               <label className="grid gap-2 text-xs uppercase tracking-wider text-luxury-gray">
-                Photo (JPEG, PNG, WebP; max 5 MB)
-                {editId && <span className="normal-case">Leave empty to keep the current photo.</span>}
+                Photos ({listingImages.length}/5; JPEG, PNG, or WebP; max 5 MB each)
                 <input
                   ref={fileInputRef}
                   type="file"
+                  multiple
                   accept="image/jpeg,image/png,image/webp"
-                  onChange={(event) => handleFileChange(event.target.files?.[0] || null)}
+                  disabled={listingImages.length >= 5}
+                  onChange={(event) => handleFilesChange(event.target.files)}
                   className="min-h-11 w-full max-w-full py-2 text-xs normal-case text-luxury-charcoal"
                 />
               </label>
@@ -334,58 +377,28 @@ export default function SellerStudioView({ setView, onSessionChange }: { setView
             </div>
           </div>
 
-          {(localPreviewUrl || (editingListing && editingListing.imageUrls.length > 0)) && (
-            <div className="border border-luxury-border bg-[#FBFBFA] p-4">
-              {localPreviewUrl && form.image ? (
-                <div className="flex flex-wrap items-start gap-4">
-                  <div className="h-32 w-24 shrink-0 overflow-hidden border border-luxury-border bg-luxury-sand">
-                    <img src={localPreviewUrl} alt={`Local preview of ${form.image.name}`} className="h-full w-full object-cover" />
-                  </div>
-                  <div className="min-w-0 flex-1 space-y-2">
-                    <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-luxury-gray">
-                      Local photo preview (uploads on submit)
-                    </p>
-                    <p className="truncate text-sm font-medium text-luxury-charcoal">{form.image.name}</p>
-                    <p className="font-mono text-xs text-luxury-gray">
-                      {(form.image.size / 1024) >= 1024
-                        ? `${(form.image.size / (1024 * 1024)).toFixed(2)} MB`
-                        : `${Math.max(1, Math.round(form.image.size / 1024))} KB`}
-                    </p>
-                    {editId && editingListing && editingListing.imageUrls.length > 0 && (
-                      <p className="text-xs text-luxury-gray">Submitting replaces the current listing photo.</p>
-                    )}
-                    <div className="flex flex-wrap gap-2 pt-1">
-                      <button
-                        type="button"
-                        onClick={() => fileInputRef.current?.click()}
-                        className="min-h-10 border border-luxury-charcoal px-3.5 text-xs uppercase tracking-wider text-luxury-charcoal"
-                      >
-                        Replace photo
-                      </button>
-                      <button
-                        type="button"
-                        onClick={clearSelectedFile}
-                        className="min-h-10 border border-luxury-border px-3.5 text-xs uppercase tracking-wider text-luxury-gray hover:text-red-700"
-                      >
-                        Remove selected photo
-                      </button>
+          {listingImages.length > 0 && (
+            <div role="region" aria-label="Preview and arrange listing photos" className="border border-luxury-border bg-[#FBFBFA] p-4">
+              <p className="mb-3 font-mono text-[10px] uppercase tracking-[0.14em] text-luxury-gray">Preview and arrange listing photos</p>
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-5">
+                {listingImages.map((image, index) => (
+                  <div key={image.key} className="min-w-0 border border-luxury-border bg-luxury-sand p-2">
+                    <div className="aspect-[3/4] overflow-hidden">
+                      <ProductImage src={image.previewUrl} alt={`Listing photo ${index + 1}`} className="h-full w-full object-cover" />
+                    </div>
+                    <p className="mt-2 truncate text-[10px] text-luxury-gray">{image.file?.name || 'Uploaded photo'}</p>
+                    <div className="mt-2 flex flex-wrap gap-1">
+                      <button type="button" disabled={index === 0} onClick={() => {
+                        const next = [...listingImages]; [next[index - 1], next[index]] = [next[index]!, next[index - 1]!]; replaceListingImages(next);
+                      }} aria-label={`Move photo ${index + 1} earlier`} className="min-h-8 border border-luxury-border px-2 text-[10px] disabled:opacity-40">↑</button>
+                      <button type="button" disabled={index === listingImages.length - 1} onClick={() => {
+                        const next = [...listingImages]; [next[index], next[index + 1]] = [next[index + 1]!, next[index]!]; replaceListingImages(next);
+                      }} aria-label={`Move photo ${index + 1} later`} className="min-h-8 border border-luxury-border px-2 text-[10px] disabled:opacity-40">↓</button>
+                      <button type="button" onClick={() => replaceListingImages(listingImages.filter((_, itemIndex) => itemIndex !== index))} aria-label={`Remove photo ${index + 1}`} className="min-h-8 border border-luxury-border px-2 text-[10px] text-red-800">Remove</button>
                     </div>
                   </div>
-                </div>
-              ) : editingListing && editingListing.imageUrls.length > 0 ? (
-                <div className="space-y-3">
-                  <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-luxury-gray">
-                    Current uploaded {editingListing.imageUrls.length === 1 ? 'photo' : `photos (${editingListing.imageUrls.length})`}
-                  </p>
-                  <div className="flex gap-3 overflow-x-auto pb-1">
-                    {editingListing.imageUrls.map((url, index) => (
-                      <div key={`${url}-${index}`} className="h-28 w-22 shrink-0 overflow-hidden border border-luxury-border bg-luxury-sand">
-                        <ProductImage src={resolveProductImageUrl(url)} alt={`${editingListing.title} photo ${index + 1}`} className="h-full w-full object-cover" />
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              ) : null}
+                ))}
+              </div>
             </div>
           )}
 
@@ -395,7 +408,7 @@ export default function SellerStudioView({ setView, onSessionChange }: { setView
           </div>
         </form>
 
-        <div id="seller-listings" className="mt-10"><h2 className="font-serif text-2xl">Your listings</h2>{listings.length ? <ul className="mt-4 divide-y divide-luxury-border border-y border-luxury-border">{listings.map((listing) => <li key={listing._id} className="flex flex-wrap items-center justify-between gap-4 py-4"><div className="flex min-w-0 flex-1 items-center gap-4"><div className="h-20 w-16 shrink-0 overflow-hidden bg-luxury-sand">{listing.imageUrls?.[0] ? <ProductImage src={resolveProductImageUrl(listing.imageUrls[0])} alt={listing.title} className="h-full w-full object-cover"/> : <ProductImage alt={listing.title} className="h-full w-full"/>}</div><div className="min-w-0 flex-1"><h3 className="break-words font-medium">{listing.title}</h3><p className="mt-1 text-xs capitalize text-luxury-gray">{listing.status.replace('_', ' ')} · ₹{(listing.pricePaise / 100).toFixed(2)} · {listing.inventory ?? 1} in stock</p>{listing.rejectionReason && <p className="mt-1 break-words text-xs text-luxury-gray">Review note: {listing.rejectionReason}</p>}</div></div>{!['removed', 'sold'].includes(listing.status) && <div className="flex flex-wrap gap-2"><button disabled={busy} onClick={() => editListing(listing)} className="min-h-11 border border-luxury-border px-4 text-xs uppercase tracking-wider disabled:opacity-50">Edit</button><button disabled={busy} onClick={() => void archiveListing(listing._id)} className="min-h-11 border border-luxury-border px-4 text-xs uppercase tracking-wider disabled:opacity-50">Archive</button></div>}</li>)}</ul> : <div className="mt-4 border border-dashed border-luxury-border p-8 text-center"><p className="font-serif text-lg">You have not submitted any listings yet.</p><p className="mt-2 text-xs text-luxury-gray">Submitted pieces enter moderation review before appearing in the public collection.</p><button type="button" onClick={() => jumpToSection('seller-listing-form')} className="mt-4 min-h-11 border border-luxury-charcoal px-4 text-xs uppercase tracking-wider">Create your first listing</button></div>}</div>
+        <div id="seller-listings" className="mt-10"><h2 className="font-serif text-2xl">Your listings</h2>{listings.length ? <ul className="mt-4 divide-y divide-luxury-border border-y border-luxury-border">{listings.map((listing) => { const firstImage = getListingImageUrls(listing)[0]; return <li key={listing._id} className="flex flex-wrap items-center justify-between gap-4 py-4"><div className="flex min-w-0 flex-1 items-center gap-4"><div className="h-20 w-16 shrink-0 overflow-hidden bg-luxury-sand">{firstImage ? <ProductImage src={resolveProductImageUrl(firstImage)} alt={listing.title} className="h-full w-full object-cover"/> : <ProductImage alt={listing.title} className="h-full w-full"/>}</div><div className="min-w-0 flex-1"><h3 className="break-words font-medium">{listing.title}</h3><p className="mt-1 text-xs capitalize text-luxury-gray">{listing.status.replace('_', ' ')} · ₹{(listing.pricePaise / 100).toFixed(2)} · {listing.inventory ?? 1} in stock</p>{listing.rejectionReason && <p className="mt-1 break-words text-xs text-luxury-gray">Review note: {listing.rejectionReason}</p>}</div></div>{!['removed', 'sold'].includes(listing.status) && <div className="flex flex-wrap gap-2"><button disabled={busy} onClick={() => editListing(listing)} className="min-h-11 border border-luxury-border px-4 text-xs uppercase tracking-wider disabled:opacity-50">Edit</button><button disabled={busy} onClick={() => void archiveListing(listing._id)} className="min-h-11 border border-luxury-border px-4 text-xs uppercase tracking-wider disabled:opacity-50">Archive</button></div>}</li>; })}</ul> : <div className="mt-4 border border-dashed border-luxury-border p-8 text-center"><p className="font-serif text-lg">You have not submitted any listings yet.</p><p className="mt-2 text-xs text-luxury-gray">Submitted pieces enter moderation review before appearing in the public collection.</p><button type="button" onClick={() => jumpToSection('seller-listing-form')} className="mt-4 min-h-11 border border-luxury-charcoal px-4 text-xs uppercase tracking-wider">Create your first listing</button></div>}</div>
         <div id="seller-orders">
           <SellerOrdersSection
             orders={orders}
@@ -419,4 +432,10 @@ function fileAsDataUrl(file: File): Promise<string> {
     reader.onload = () => typeof reader.result === 'string' ? resolve(reader.result) : reject(new Error('The selected image is invalid.'));
     reader.readAsDataURL(file);
   });
+}
+
+function getListingImageUrls(listing: Listing): string[] {
+  if (listing.images?.length) return listing.images;
+  if (listing.imageUrls?.length) return listing.imageUrls;
+  return listing.imageUrl ? [listing.imageUrl] : [];
 }
