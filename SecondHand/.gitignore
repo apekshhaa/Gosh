@@ -25,6 +25,7 @@ server/.cache/
 server/uploads/
 .data/
 data/
+/sold_items/
 mongo-data/
 mongod.lock
 dump/
