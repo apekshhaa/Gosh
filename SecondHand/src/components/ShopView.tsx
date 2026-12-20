@@ -3,8 +3,9 @@ import type { Product, ViewState } from '../types';
 import { formatINR } from '../utils/currency';
 import { BadgeCheck, Heart, SlidersHorizontal, X } from 'lucide-react';
 import ProductImage from './ProductImage';
-import SoldArchiveSection from './SoldArchiveSection';
 import { getProductSellerId, getProductSellerName } from '../utils/sellers';
+import { isProductSoldOut } from '../utils/products';
+import { soldArchive } from '../data/soldArchive';
 
 interface Props {
   setView: (view: ViewState) => void;
@@ -23,9 +24,10 @@ interface Props {
   collectionDescription?: string;
   showSellerFilter?: boolean;
   sellerSummary?: { name: string; verified: boolean; location?: string };
+  includeSoldArchive?: boolean;
 }
 
-export default function ShopView({ setView, setSelectedProduct, initialSearchQuery, initialCategory = 'All', onCategoryChange, clearSearchQuery, wishlist, onToggleWishlist, products, dataState, onRetry, collectionTitle = 'The collection', collectionEyebrow = 'The GOSH marketplace', collectionDescription = 'Pre-loved listings from our sellers. Availability and prices reflect the current listing.', showSellerFilter = true, sellerSummary }: Props) {
+export default function ShopView({ setView, setSelectedProduct, initialSearchQuery, initialCategory = 'All', onCategoryChange, clearSearchQuery, wishlist, onToggleWishlist, products, dataState, onRetry, collectionTitle = 'The collection', collectionEyebrow = 'The GOSH marketplace', collectionDescription = 'Pre-loved listings from our sellers. Availability and prices reflect the current listing.', showSellerFilter = true, sellerSummary, includeSoldArchive = false }: Props) {
   const [category, setCategory] = useState(initialCategory);
   const [subcategory, setSubcategory] = useState('');
   const [size, setSize] = useState('');
@@ -41,6 +43,17 @@ export default function ShopView({ setView, setSelectedProduct, initialSearchQue
   const perPage = 12;
   useEffect(() => { setCategory(initialCategory); setPage(1); }, [initialCategory]);
   useEffect(() => { setPage(1); }, [initialSearchQuery, size, condition, brand, minimum, maximum, sort, category, subcategory, sellerSource]);
+  const catalogProducts = useMemo(() => {
+    if (!includeSoldArchive) return products;
+    const mixed: Product[] = [];
+    let archiveIndex = 0;
+    products.forEach((product, index) => {
+      mixed.push(product);
+      if ((index + 1) % 4 === 0 && archiveIndex < soldArchive.length) mixed.push(soldArchive[archiveIndex++]);
+    });
+    mixed.push(...soldArchive.slice(archiveIndex));
+    return mixed;
+  }, [includeSoldArchive, products]);
   useEffect(() => {
     if (!filtersOpen) return;
     const close = (event: KeyboardEvent) => { if (event.key === 'Escape') { setFiltersOpen(false); filtersTriggerRef.current?.focus(); } };
@@ -48,19 +61,19 @@ export default function ShopView({ setView, setSelectedProduct, initialSearchQue
     return () => window.removeEventListener('keydown', close);
   }, [filtersOpen]);
 
-  const categories = useMemo(() => [...new Set(products.map((item) => item.category).filter(Boolean))].sort(), [products]);
-  const subcategories = useMemo(() => [...new Set(products.filter((item) => category === 'All' || item.category.toLowerCase() === category.toLowerCase()).map((item) => item.subcategory).filter(Boolean))].sort(), [products, category]);
-  const sizes = useMemo(() => [...new Set(products.map((item) => item.filterSize || item.size).filter(Boolean))].sort(), [products]);
-  const conditions = useMemo(() => [...new Set(products.map((item) => item.condition).filter(Boolean))].sort(), [products]);
-  const brands = useMemo(() => [...new Set(products.map((item) => item.brand).filter(Boolean))].sort(), [products]);
+  const categories = useMemo(() => [...new Set(catalogProducts.map((item) => item.category).filter(Boolean))].sort(), [catalogProducts]);
+  const subcategories = useMemo(() => [...new Set(catalogProducts.filter((item) => category === 'All' || item.category.toLowerCase() === category.toLowerCase()).map((item) => item.subcategory).filter(Boolean))].sort(), [catalogProducts, category]);
+  const sizes = useMemo(() => [...new Set(catalogProducts.map((item) => item.filterSize || item.size).filter(Boolean))].sort(), [catalogProducts]);
+  const conditions = useMemo(() => [...new Set(catalogProducts.map((item) => item.condition).filter(Boolean))].sort(), [catalogProducts]);
+  const brands = useMemo(() => [...new Set(catalogProducts.map((item) => item.brand).filter(Boolean))].sort(), [catalogProducts]);
   const sellerSources = useMemo(() => {
     const sources = new Map<string, string>();
-    products.forEach((item) => sources.set(getProductSellerId(item), getProductSellerName(item)));
+    catalogProducts.forEach((item) => sources.set(getProductSellerId(item), getProductSellerName(item)));
     return [...sources.entries()].sort((a, b) => a[1].localeCompare(b[1]));
-  }, [products]);
+  }, [catalogProducts]);
   const filtered = useMemo(() => {
     const query = initialSearchQuery.trim().toLocaleLowerCase();
-    return products.filter((item) => {
+    return catalogProducts.filter((item) => {
       if (category !== 'All' && item.category.toLocaleLowerCase() !== category.toLocaleLowerCase()) return false;
       if (subcategory && item.subcategory.toLocaleLowerCase() !== subcategory.toLocaleLowerCase()) return false;
       if (size && (item.filterSize || item.size).toLocaleLowerCase() !== size.toLocaleLowerCase()) return false;
@@ -69,10 +82,10 @@ export default function ShopView({ setView, setSelectedProduct, initialSearchQue
       if (brand && item.brand !== brand) return false;
       if (minimum !== '' && item.price < Number(minimum)) return false;
       if (maximum !== '' && item.price > Number(maximum)) return false;
-      if (query && ![item.title, item.brand, item.subcategory, item.size, item.description].join(' ').toLocaleLowerCase().includes(query)) return false;
+      if (query && ![item.title, item.brand, item.subcategory, item.size, item.description, getProductSellerName(item)].join(' ').toLocaleLowerCase().includes(query)) return false;
       return true;
     }).sort((a, b) => sort === 'price-low' ? a.price - b.price : sort === 'price-high' ? b.price - a.price : 0);
-  }, [products, category, subcategory, size, condition, sellerSource, brand, minimum, maximum, initialSearchQuery, sort]);
+  }, [catalogProducts, category, subcategory, size, condition, sellerSource, brand, minimum, maximum, initialSearchQuery, sort]);
   const pages = Math.max(1, Math.ceil(filtered.length / perPage));
   const visible = filtered.slice((page - 1) * perPage, page * perPage);
   const changeCategory = (value: string) => { setCategory(value); setSubcategory(''); onCategoryChange?.(value); };
@@ -108,7 +121,7 @@ export default function ShopView({ setView, setSelectedProduct, initialSearchQue
         <p className="mt-2 max-w-xl text-sm leading-6 text-luxury-gray">{collectionDescription}</p>
         {sellerSummary?.location && <p className="mt-2 text-xs text-luxury-gray">Based in {sellerSummary.location}</p>}
       </header>
-      {dataState === 'loading' && (
+      {dataState === 'loading' && !includeSoldArchive && (
         <div role="status" aria-label="Loading current seller listings" className="space-y-6">
           <p className="text-sm text-luxury-gray">Loading current seller listings…</p>
           <div className="grid grid-cols-2 gap-x-3 gap-y-6 sm:gap-x-6 sm:gap-y-8 md:grid-cols-3 xl:grid-cols-4">
@@ -123,8 +136,9 @@ export default function ShopView({ setView, setSelectedProduct, initialSearchQue
           </div>
         </div>
       )}
+      {dataState === 'loading' && includeSoldArchive && <p role="status" className="mb-5 text-sm text-luxury-gray">Loading current listings; showing sold archive pieces meanwhile.</p>}
       {dataState === 'error' && <div role="alert" className="flex flex-wrap items-center justify-between gap-4 border border-red-300 bg-red-50 p-5 text-sm text-red-900"><div><p className="font-medium">Marketplace listings could not be loaded.</p><p className="mt-1 text-xs">Please check your connection and try again.</p></div><button onClick={onRetry} className="min-h-11 border border-red-800 px-4 text-xs font-semibold uppercase tracking-wider">Try again</button></div>}
-      {dataState === 'ready' && <>
+      {(dataState === 'ready' || includeSoldArchive) && <>
         <div className="mb-5 flex flex-wrap items-center justify-between gap-3 border-b border-luxury-border pb-4">
           <div className="flex items-center gap-3">
             <button ref={filtersTriggerRef} onClick={() => setFiltersOpen((open) => !open)} aria-expanded={filtersOpen} aria-controls="shop-filters" className="inline-flex min-h-11 items-center gap-2 border border-luxury-charcoal px-4 text-xs uppercase tracking-wider"><SlidersHorizontal size={16} aria-hidden="true"/>Filters{chips.length > 0 && <span className="rounded-full bg-luxury-charcoal px-2 py-0.5 text-[10px] text-white">{chips.length}</span>}</button>
@@ -139,13 +153,42 @@ export default function ShopView({ setView, setSelectedProduct, initialSearchQue
         {chips.length > 0 && <div className="mb-5 flex flex-wrap items-center gap-2" aria-label="Active filters">{chips.map((chip) => <button key={chip.label} onClick={chip.remove} className="inline-flex min-h-10 max-w-full items-center gap-2 border border-luxury-border px-3 py-1 text-left text-xs break-words"><span className="truncate">{chip.label}</span><X size={14} className="shrink-0" aria-hidden="true"/><span className="sr-only">Remove filter</span></button>)}<button onClick={reset} className="min-h-10 px-2 text-xs underline underline-offset-4">Clear all</button></div>}
         <div>
           {visible.length ? <div className="grid grid-cols-2 gap-x-3 gap-y-6 sm:gap-x-6 sm:gap-y-8 md:grid-cols-3 xl:grid-cols-4">{visible.map((item) => {
+            const soldOut = isProductSoldOut(item);
             const wished = wishlist.some((saved) => saved.id === item.id);
-            return <article key={item.id} className="group min-w-0"><div className="relative aspect-[3/4] overflow-hidden bg-[#eee8df]"><button onClick={() => { setSelectedProduct(item); setView('detail'); }} className="h-full w-full" aria-label={'View ' + item.title}><ProductImage src={item.image} alt={item.title} className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-[1.03]"/></button><button onClick={() => onToggleWishlist(item)} aria-label={wished ? 'Remove from wishlist' : 'Add to wishlist'} aria-pressed={wished} className="absolute right-2 top-2 flex h-11 w-11 items-center justify-center rounded-full bg-luxury-sand/90 text-luxury-charcoal shadow-sm"><Heart size={18} className={wished ? 'fill-red-700 text-red-700' : ''}/></button></div><button onClick={() => { setSelectedProduct(item); setView('detail'); }} className="mt-3 w-full text-left"><p className="truncate text-[10px] uppercase tracking-wider text-luxury-gray">{item.brand || 'Pre-loved listing'} · Size {item.sizeLabel || item.size}</p><h2 className="mt-1 line-clamp-2 break-words font-serif text-base sm:text-lg">{item.title}</h2><p className="mt-1 truncate text-xs text-luxury-gray">Sold by {getProductSellerName(item)}</p><p className="mt-2 font-mono text-sm">{formatINR(item.price)}</p></button></article>;
-          })}</div> : products.length === 0 ? <div className="border border-dashed border-luxury-border px-6 py-16 text-center"><h2 className="font-serif text-2xl">No listings available yet</h2><p className="mt-2 text-sm text-luxury-gray">Check back as sellers add approved items to the marketplace.</p></div> : <div className="border border-dashed border-luxury-border px-6 py-16 text-center"><h2 className="font-serif text-2xl">No listings match these filters</h2><p className="mt-2 text-sm text-luxury-gray">Try removing a filter or adjusting your search terms.</p><button onClick={reset} className="mt-5 min-h-11 border border-luxury-charcoal px-5 text-xs font-semibold uppercase tracking-wider">Clear filters</button></div>}
+            return <article key={item.id} className="group min-w-0">
+              <div className="relative aspect-[3/4] overflow-hidden bg-[#eee8df]">
+                {soldOut ? (
+                  <div className="relative h-full w-full">
+                    <ProductImage src={item.image} alt={item.title} className="h-full w-full object-cover opacity-65 grayscale"/>
+                    <span className="absolute inset-x-0 top-1/2 -translate-y-1/2 rotate-[-7deg] bg-[#2d2927]/95 py-4 text-center font-mono text-sm font-bold tracking-[.24em] text-white shadow-lg sm:text-lg">SOLD OUT</span>
+                  </div>
+                ) : (
+                  <button onClick={() => { setSelectedProduct(item); setView('detail'); }} className="h-full w-full" aria-label={'View ' + item.title}>
+                    <ProductImage src={item.image} alt={item.title} className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-[1.03]"/>
+                  </button>
+                )}
+                {!soldOut && <button onClick={() => onToggleWishlist(item)} aria-label={wished ? 'Remove from wishlist' : 'Add to wishlist'} aria-pressed={wished} className="absolute right-2 top-2 flex h-11 w-11 items-center justify-center rounded-full bg-luxury-sand/90 text-luxury-charcoal shadow-sm"><Heart size={18} className={wished ? 'fill-red-700 text-red-700' : ''}/></button>}
+              </div>
+              {soldOut ? (
+                <div className="mt-3">
+                  <p className="truncate text-[10px] uppercase tracking-wider text-luxury-gray">Previously sold</p>
+                  <h2 className="mt-1 line-clamp-2 break-words font-serif text-base sm:text-lg">{item.title}</h2>
+                  <p className="mt-1 truncate text-xs text-luxury-gray">Sold by {getProductSellerName(item)}</p>
+                  <p className="mt-2 font-mono text-sm">{formatINR(item.price)}</p>
+                </div>
+              ) : (
+                <button onClick={() => { setSelectedProduct(item); setView('detail'); }} className="mt-3 w-full text-left">
+                  <p className="truncate text-[10px] uppercase tracking-wider text-luxury-gray">{item.brand || 'Pre-loved listing'} · Size {item.sizeLabel || item.size}</p>
+                  <h2 className="mt-1 line-clamp-2 break-words font-serif text-base sm:text-lg">{item.title}</h2>
+                  <p className="mt-1 truncate text-xs text-luxury-gray">Sold by {getProductSellerName(item)}</p>
+                  <p className="mt-2 font-mono text-sm">{formatINR(item.price)}</p>
+                </button>
+              )}
+            </article>;
+          })}</div> : catalogProducts.length === 0 ? <div className="border border-dashed border-luxury-border px-6 py-16 text-center"><h2 className="font-serif text-2xl">No listings available yet</h2><p className="mt-2 text-sm text-luxury-gray">Check back as sellers add approved items to the marketplace.</p></div> : <div className="border border-dashed border-luxury-border px-6 py-16 text-center"><h2 className="font-serif text-2xl">No listings match these filters</h2><p className="mt-2 text-sm text-luxury-gray">Try removing a filter or adjusting your search terms.</p><button onClick={reset} className="mt-5 min-h-11 border border-luxury-charcoal px-5 text-xs font-semibold uppercase tracking-wider">Clear filters</button></div>}
           {pages > 1 && <nav aria-label="Listing pages" className="mt-10 flex flex-wrap items-center justify-center gap-2">{Array.from({ length: pages }, (_, index) => index + 1).map((value) => <button key={value} onClick={() => { setPage(value); window.scrollTo({ top: 0, behavior: 'smooth' }); }} aria-current={page === value ? 'page' : undefined} className={'min-h-11 min-w-11 border px-3 text-sm ' + (page === value ? 'bg-luxury-charcoal text-white' : 'border-luxury-border')}>{value}</button>)}</nav>}
         </div>
       </>}
-      <SoldArchiveSection />
     </div>
   </section>;
 }

@@ -25,6 +25,8 @@ export interface Product {
   shipping: string;
   isCompletedArchive?: boolean;
   isSoldOut?: boolean;
+  status?: 'sold';
+  stock?: number;
 }
 
 export interface CartItem {

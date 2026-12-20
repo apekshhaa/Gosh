@@ -5,6 +5,7 @@ import { BadgeCheck, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, Maximize
 import { formatINR } from '../utils/currency';
 import ProductImage from './ProductImage';
 import { getProductSellerName, getSellerSlug } from '../utils/sellers';
+import { isProductSoldOut } from '../utils/products';
 
 interface ProductDetailViewProps {
   product: Product;
@@ -57,6 +58,7 @@ export default function ProductDetailView({
   const [openSection, setOpenSection] = useState<'measurements' | 'shipping' | null>(null);
 
   const gallerySlides = useMemo(() => buildGallerySlides(product), [product]);
+  const soldOut = isProductSoldOut(product);
 
   // Reset gallery selection whenever navigating to a different product
   useEffect(() => {
@@ -97,7 +99,7 @@ export default function ProductDetailView({
 
   // Get matching products (same category, excluding active)
   const curatedMatches = products
-    .filter((p) => p.id !== product.id && !p.isSoldOut && p.category === product.category)
+    .filter((p) => p.id !== product.id && !isProductSoldOut(p) && p.category === product.category)
     .slice(0, 3);
 
   const toggleSection = (section: 'measurements' | 'shipping') => {
@@ -139,7 +141,7 @@ export default function ProductDetailView({
 
               {/* Status Tag Overlay */}
               <div className="absolute top-3 left-3 bg-luxury-charcoal text-white font-mono text-[9px] tracking-widest px-2.5 py-1 uppercase font-medium sm:top-4 sm:left-4">
-                {product.isSoldOut ? 'Sold Out' : 'Available'}
+                {soldOut ? 'Sold Out' : 'Available'}
               </div>
             </div>
 
@@ -194,8 +196,8 @@ export default function ProductDetailView({
             <p className="mt-3 text-xs text-luxury-gray">Order totals and delivery details are shown at checkout.</p>
 
             <div className="mt-5 flex flex-wrap gap-3">
-              <button onClick={() => onAddToCart(product)} disabled={product.isSoldOut || product.price <= 0} className="inline-flex min-h-12 flex-1 items-center justify-center gap-2 bg-luxury-charcoal px-5 text-xs font-semibold uppercase tracking-widest text-white disabled:cursor-not-allowed disabled:opacity-50">
-                <ShoppingBag className="h-4 w-4" aria-hidden="true" />{product.isSoldOut ? 'Sold out' : product.price <= 0 ? 'Price to be added' : 'Add to bag'}
+              <button onClick={() => onAddToCart(product)} disabled={soldOut || product.price <= 0} className="inline-flex min-h-12 flex-1 items-center justify-center gap-2 bg-luxury-charcoal px-5 text-xs font-semibold uppercase tracking-widest text-white disabled:cursor-not-allowed disabled:opacity-50">
+                <ShoppingBag className="h-4 w-4" aria-hidden="true" />{soldOut ? 'Sold out' : product.price <= 0 ? 'Price to be added' : 'Add to bag'}
               </button>
               <button onClick={onToggleWishlist} aria-pressed={isWishlisted} className="inline-flex min-h-12 items-center justify-center gap-2 border border-luxury-charcoal px-4 text-xs font-semibold uppercase tracking-widest text-luxury-charcoal" aria-label={isWishlisted ? 'Remove from wishlist' : 'Add to wishlist'}>
                 <Heart className={`h-4 w-4 ${isWishlisted ? 'fill-current' : ''}`} aria-hidden="true" />{isWishlisted ? 'Saved' : 'Save'}
@@ -237,7 +239,7 @@ export default function ProductDetailView({
                 <span className="font-sans text-xs text-luxury-charcoal">
                   Listed size: <strong>Size {product.sizeLabel || product.size}</strong>.
                 </span>
-                <span className="font-mono text-[10px] text-luxury-gray uppercase">{product.isSoldOut ? 'Sold out' : 'One of a kind'}</span>
+                <span className="font-mono text-[10px] text-luxury-gray uppercase">{soldOut ? 'Sold out' : 'One of a kind'}</span>
               </div>
             </div>
 

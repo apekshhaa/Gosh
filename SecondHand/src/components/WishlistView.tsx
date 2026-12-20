@@ -4,6 +4,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import { Trash2, ShoppingBag, Heart, ArrowRight } from 'lucide-react';
 import { formatINR } from '../utils/currency';
 import ProductImage from './ProductImage';
+import { isProductSoldOut } from '../utils/products';
 
 interface WishlistViewProps {
   wishlist: Product[];
@@ -68,7 +69,7 @@ export default function WishlistView({
                       onClick={() => handleProductClick(product)}
                       className="h-full w-full object-cover object-top transition-transform duration-500 group-hover:scale-102 cursor-pointer"
                     />
-                    {product.isSoldOut && <span className="absolute inset-x-0 bottom-0 bg-black/75 py-3 text-center font-mono text-xs font-semibold tracking-[0.2em] text-white">SOLD OUT</span>}
+                    {isProductSoldOut(product) && <span className="absolute inset-x-0 bottom-0 bg-black/75 py-3 text-center font-mono text-xs font-semibold tracking-[0.2em] text-white">SOLD OUT</span>}
 
                     {/* Quick Absolute Remove button */}
                     <button
@@ -116,11 +117,11 @@ export default function WishlistView({
                       <button
                         id={`move-to-bag-${product.id}`}
                         onClick={() => onMoveToBag(product)}
-                        disabled={product.isSoldOut || product.price <= 0}
+                        disabled={isProductSoldOut(product) || product.price <= 0}
                         className="flex min-h-11 flex-1 items-center justify-center space-x-1.5 bg-luxury-charcoal px-2 py-2.5 text-[10px] font-semibold uppercase tracking-widest text-[#FAF9F6] transition-all hover:bg-opacity-95 disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         <ShoppingBag className="h-3.5 w-3.5" />
-                        <span>{product.isSoldOut ? 'Sold Out' : product.price <= 0 ? 'Price pending' : 'Move to Bag'}</span>
+                        <span>{isProductSoldOut(product) ? 'Sold Out' : product.price <= 0 ? 'Price pending' : 'Move to Bag'}</span>
                       </button>
                     </div>
                   </div>

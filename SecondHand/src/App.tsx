@@ -22,6 +22,7 @@ const BuyerAccountView = React.lazy(() => import('./components/BuyerAccountView'
 import { getPublicProduct, getPublicProducts } from './api/products';
 import { ApiError, apiRequest } from './api/client';
 import { motion, AnimatePresence } from 'motion/react';
+import { isProductSoldOut } from './utils/products';
 
 type Route = { view: ViewState; product?: Product; productId?: string; sellerSlug?: string; query?: string; category?: string; invalid?: boolean };
 const PRODUCT_PATH = /^\/products\/([^/]+)\/?$/;
@@ -244,7 +245,7 @@ export default function App() {
     const savedCart = safeRead<Array<{ productId: string; selectedSize?: string }>>('gosh-cart', []);
     const cartItems = savedCart.flatMap((entry) => {
       const product = catalogProducts.find((item) => item.id === entry.productId);
-      return !product || product.isSoldOut || product.price <= 0 ? [] : [{ product, quantity: 1, selectedSize: entry.selectedSize || product.size }];
+      return !product || isProductSoldOut(product) || product.price <= 0 ? [] : [{ product, quantity: 1, selectedSize: entry.selectedSize || product.size }];
     });
     cartRef.current = cartItems; setCart(cartItems);
   }, [apiState, catalogProducts]);
@@ -312,7 +313,7 @@ export default function App() {
     setNotice(isSaved ? `${product.title} removed from your wishlist.` : `${product.title} saved to your wishlist.`);
   };
   const addToCart = (product: Product) => {
-    if (product.isSoldOut) {
+    if (isProductSoldOut(product)) {
       setNotice(`${product.title} is sold out.`);
       return;
     }
@@ -380,7 +381,7 @@ export default function App() {
             <AnimatePresence mode="wait">
               <motion.div key={currentView} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} transition={{ duration: 0.2 }}>
               {currentView === 'home' && <HomeView products={catalogProducts} dataState={apiState} onRetry={() => setRetryProducts((value) => value + 1)} setView={setView} setSelectedProduct={setSelectedProduct} onSelectCategory={(category) => { shopCategoryRef.current = category; setShopCategory(category); setView('shop'); }} />}
-              {currentView === 'shop' && <ShopView products={catalogProducts} dataState={apiState} onRetry={() => setRetryProducts((value) => value + 1)} setView={setView} setSelectedProduct={setSelectedProduct} initialSearchQuery={searchQuery} initialCategory={shopCategory} onCategoryChange={updateShopCategory} clearSearchQuery={clearShopSearch} wishlist={wishlist} onToggleWishlist={toggleWishlist} />}
+              {currentView === 'shop' && <ShopView products={catalogProducts} dataState={apiState} onRetry={() => setRetryProducts((value) => value + 1)} setView={setView} setSelectedProduct={setSelectedProduct} initialSearchQuery={searchQuery} initialCategory={shopCategory} onCategoryChange={updateShopCategory} clearSearchQuery={clearShopSearch} wishlist={wishlist} onToggleWishlist={toggleWishlist} includeSoldArchive />}
               {currentView === 'womens' && <ShopView products={catalogProducts} dataState={apiState} onRetry={() => setRetryProducts((value) => value + 1)} setView={setView} setSelectedProduct={setSelectedProduct} initialSearchQuery="" initialCategory="All" clearSearchQuery={() => onSearch('')} wishlist={wishlist} onToggleWishlist={toggleWishlist} />}
               {currentView === 'detail' && selectedProduct && <ProductDetailView products={catalogProducts} product={selectedProduct} setView={setView} setSelectedProduct={setSelectedProduct} onViewSeller={openSellerStorefront} onBack={() => window.history.state?.gosh ? window.history.back() : setView('shop')} onAddToCart={addToCart} isWishlisted={wishlist.some((item) => item.id === selectedProduct.id)} onToggleWishlist={() => toggleWishlist(selectedProduct)} />}
               {currentView === 'detail' && !selectedProduct && detailLoading && (
@@ -398,7 +399,7 @@ export default function App() {
                   </div>
                 </div>
               )}
-              {currentView === 'wishlist' && <WishlistView wishlist={visibleWishlist} setView={setView} setSelectedProduct={setSelectedProduct} onRemoveFromWishlist={(product) => toggleWishlist(product)} onMoveToBag={(product) => { if (product.isSoldOut || product.price <= 0) return; addToCart(product); setView('cart'); }} />}
+              {currentView === 'wishlist' && <WishlistView wishlist={visibleWishlist} setView={setView} setSelectedProduct={setSelectedProduct} onRemoveFromWishlist={(product) => toggleWishlist(product)} onMoveToBag={(product) => { if (isProductSoldOut(product) || product.price <= 0) return; addToCart(product); setView('cart'); }} />}
               {currentView === 'cart' && <CartView cart={visibleCart} setView={setView} setSelectedProduct={setSelectedProduct} onRemoveItem={(id) => removeFromCart(id)} />}
               {currentView === 'checkout' && <CheckoutView cart={visibleCart} setView={setView} setSelectedProduct={setSelectedProduct} onRemoveItem={removeFromCart} onOrderCreated={(id) => { clearCart(); openOrder(id); }} onAuth={setAuthUser} />}
               {currentView === 'login' && <LoginView setView={setView} onLoginSuccess={setAuthUser} />}
