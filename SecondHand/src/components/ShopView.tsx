@@ -159,8 +159,9 @@ export default function ShopView({ setView, setSelectedProduct, initialSearchQue
               <div className="relative aspect-[3/4] overflow-hidden bg-[#eee8df]">
                 {soldOut ? (
                   <div className="relative h-full w-full">
-                    <ProductImage src={item.image} alt={item.title} className="h-full w-full object-cover opacity-65 grayscale"/>
-                    <span className="absolute inset-x-0 top-1/2 -translate-y-1/2 rotate-[-7deg] bg-[#2d2927]/95 py-4 text-center font-mono text-sm font-bold tracking-[.24em] text-white shadow-lg sm:text-lg">SOLD OUT</span>
+                    <ProductImage src={item.image} alt={item.title} className="h-full w-full object-cover"/>
+                    <span aria-hidden="true" className="pointer-events-none absolute inset-0 bg-black/10"/>
+                    <span className="pointer-events-none absolute inset-x-0 top-1/2 -translate-y-1/2 bg-[#2d2927]/90 py-4 text-center font-mono text-sm font-bold tracking-[.24em] text-white shadow-lg sm:text-lg">SOLD OUT</span>
                   </div>
                 ) : (
                   <button onClick={() => { setSelectedProduct(item); setView('detail'); }} className="h-full w-full" aria-label={'View ' + item.title}>

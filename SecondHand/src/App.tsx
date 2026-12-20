@@ -412,7 +412,7 @@ export default function App() {
               {currentView === 'seller' && <SellerStudioView setView={setView} onSessionChange={setAuthUser} />}
               {currentView === 'seller-storefront' && <SellerStorefrontView slug={sellerSlug} products={catalogProducts} dataState={apiState} onRetry={() => setRetryProducts((value) => value + 1)} setView={setView} setSelectedProduct={setSelectedProduct} wishlist={wishlist} onToggleWishlist={toggleWishlist} />}
               {currentView === 'admin' && <AdminDashboard setView={setView} />}
-              {currentView === 'orders' && <OrdersView orderId={orderId} setOrderId={openOrder} setView={setView} products={catalogProducts} onOpenSeller={openSellerStorefront} />}
+              {currentView === 'orders' && <OrdersView orderId={orderId} setOrderId={openOrder} setView={setView} products={catalogProducts} onOpenSeller={openSellerStorefront} isAdmin={authUser?.role === 'admin'} roleLoading={authLoading} />}
               </motion.div>
             </AnimatePresence>
           </React.Suspense>

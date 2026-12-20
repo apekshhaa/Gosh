@@ -25,11 +25,13 @@ import {
 } from '../utils/orders';
 
 type PopulatedParty = string | { _id?: string; id?: string; name?: string; displayName?: string };
+const adminOrdersPageSize = 100;
 
 export type BuyerOrder = {
   _id: string;
   orderNumber: string;
   seller?: PopulatedParty;
+  buyer?: PopulatedParty;
   status: string;
   paymentStatus: string;
   disputeStatus?: string;
@@ -77,6 +79,12 @@ function extractSellerId(seller?: PopulatedParty): string {
   return seller._id || seller.id || '';
 }
 
+function getPartyName(party?: PopulatedParty): string {
+  if (!party) return 'Unknown buyer';
+  if (typeof party === 'string') return `Buyer #${party.slice(-6).toUpperCase()}`;
+  return party.displayName || party.name || (party._id ? `Buyer #${party._id.slice(-6).toUpperCase()}` : 'Unknown buyer');
+}
+
 function resolveSellerInfo(order: BuyerOrder, products: Product[]): SellerDisplayInfo {
   const sellerId = extractSellerId(order.seller);
   const populatedName =
@@ -105,14 +113,20 @@ export default function OrdersView({
   setView,
   products = [],
   onOpenSeller,
+  isAdmin = false,
+  roleLoading = false,
 }: {
   orderId?: string;
   setOrderId: (id: string) => void;
   setView: (view: ViewState) => void;
   products?: Product[];
   onOpenSeller?: (slug: string) => void;
+  isAdmin?: boolean;
+  roleLoading?: boolean;
 }) {
   const [orders, setOrders] = useState<BuyerOrder[]>([]);
+  const [orderTotal, setOrderTotal] = useState(0);
+  const [adminPage, setAdminPage] = useState(1);
   const [order, setOrder] = useState<BuyerOrder | null>(null);
   const [shipment, setShipment] = useState<OrderShipment | null>(null);
   const [delivery, setDelivery] = useState<DeliveryVerification | null>(null);
@@ -139,25 +153,41 @@ export default function OrdersView({
   }, [products]);
 
   const load = useCallback(async () => {
+    if (roleLoading) return;
     setBusy(true);
     setError('');
     try {
       if (orderId) {
-        const [orderResult, fulfillment] = await Promise.all([
-          apiRequest<{ order: BuyerOrder }>(`/orders/mine/${encodeURIComponent(orderId)}`),
-          apiRequest<{
-            shipment: OrderShipment | null;
-            verification: DeliveryVerification | null;
-            acknowledgement: BuyerDeliveryAcknowledgement | null;
-          }>(`/orders/mine/${encodeURIComponent(orderId)}/shipment`),
-        ]);
-        setOrder(orderResult.order);
-        setShipment(fulfillment.shipment);
-        setDelivery(fulfillment.verification);
-        setAcknowledgement(fulfillment.acknowledgement);
+        if (isAdmin) {
+          const result = await apiRequest<{ order: BuyerOrder }>(`/orders/admin/${encodeURIComponent(orderId)}`);
+          setOrder(result.order);
+          setShipment(null);
+          setDelivery(null);
+          setAcknowledgement(null);
+        } else {
+          const [orderResult, fulfillment] = await Promise.all([
+            apiRequest<{ order: BuyerOrder }>(`/orders/mine/${encodeURIComponent(orderId)}`),
+            apiRequest<{
+              shipment: OrderShipment | null;
+              verification: DeliveryVerification | null;
+              acknowledgement: BuyerDeliveryAcknowledgement | null;
+            }>(`/orders/mine/${encodeURIComponent(orderId)}/shipment`),
+          ]);
+          setOrder(orderResult.order);
+          setShipment(fulfillment.shipment);
+          setDelivery(fulfillment.verification);
+          setAcknowledgement(fulfillment.acknowledgement);
+        }
       } else {
-        const result = await apiRequest<{ orders: BuyerOrder[] }>('/orders/mine?limit=100');
-        setOrders(result.orders);
+        if (isAdmin) {
+          const result = await apiRequest<{ orders: BuyerOrder[]; total: number }>(`/orders/admin?page=${adminPage}&limit=${adminOrdersPageSize}`);
+          setOrders(result.orders);
+          setOrderTotal(result.total);
+        } else {
+          const result = await apiRequest<{ orders: BuyerOrder[] }>('/orders/mine?limit=100');
+          setOrders(result.orders);
+          setOrderTotal(result.orders.length);
+        }
         setOrder(null);
         setShipment(null);
         setDelivery(null);
@@ -168,7 +198,7 @@ export default function OrdersView({
     } finally {
       setBusy(false);
     }
-  }, [orderId]);
+  }, [adminPage, isAdmin, orderId, roleLoading]);
 
   useEffect(() => {
     setConfirmModalOpen(false);
@@ -243,12 +273,14 @@ export default function OrdersView({
         {orderId ? 'Back to orders' : 'Continue shopping'}
       </button>
 
-      <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-luxury-gray">Your account</p>
+      <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-luxury-gray">{isAdmin ? 'Admin workspace' : 'Your account'}</p>
       <div className="mt-2 flex flex-wrap items-baseline justify-between gap-4">
-        <h1 className="font-serif text-3xl">{orderId ? 'Order details' : 'Your orders'}</h1>
+        <h1 className="font-serif text-3xl">{orderId ? 'Order details' : isAdmin ? 'All marketplace orders' : 'Your orders'}</h1>
         {!orderId && orders.length > 0 && (
           <p className="font-mono text-xs text-luxury-gray">
-            {orders.length} {orders.length === 1 ? 'order' : 'orders'} · grouped per seller
+            {isAdmin
+              ? `${orderTotal} marketplace ${orderTotal === 1 ? 'order' : 'orders'}`
+              : `${orderTotal} ${orderTotal === 1 ? 'order' : 'orders'} · grouped per seller`}
           </p>
         )}
       </div>
@@ -280,6 +312,7 @@ export default function OrdersView({
 
           <OrderDetailCard
             order={order}
+            isAdmin={isAdmin}
             sellerInfo={sellerInfo}
             productById={productById}
             onOpenSeller={onOpenSeller}
@@ -297,7 +330,7 @@ export default function OrdersView({
             }}
           />
 
-          <section aria-labelledby="shipping-tracking-heading" className="border border-luxury-border p-5 sm:p-8">
+          {!isAdmin && <section aria-labelledby="shipping-tracking-heading" className="border border-luxury-border p-5 sm:p-8">
             <div className="flex flex-wrap items-start justify-between gap-4 border-b border-luxury-border pb-4">
               <div>
                 <div className="flex items-center gap-2 text-luxury-gray">
@@ -385,7 +418,7 @@ export default function OrdersView({
                 Delivery confirmation is unavailable while a dispute is open on this order.
               </p>
             )}
-          </section>
+          </section>}
 
           <RefundAndCancellationSection order={order} />
 
@@ -409,6 +442,7 @@ export default function OrdersView({
           )}
         </div>
       ) : !orderId && orders.length ? (
+        <>
         <ul className="mt-8 space-y-5">
           {orders.map((item) => {
             const itemSeller = resolveSellerInfo(item, products);
@@ -438,6 +472,7 @@ export default function OrdersView({
                       )}
                       {itemSeller.location ? ` · ${itemSeller.location}` : ''}
                     </p>
+                    {isAdmin && <p className="mt-1 text-sm text-luxury-gray">Buyer: {getPartyName(item.buyer)}</p>}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
@@ -519,13 +554,23 @@ export default function OrdersView({
             );
           })}
         </ul>
+        {isAdmin && orderTotal > adminOrdersPageSize && (
+          <nav aria-label="Marketplace order pages" className="mt-8 flex flex-wrap items-center justify-center gap-3">
+            <button type="button" disabled={adminPage === 1} onClick={() => setAdminPage((page) => page - 1)} className="min-h-11 border border-luxury-border px-4 text-xs uppercase tracking-wider disabled:cursor-not-allowed disabled:opacity-50">Previous</button>
+            <span className="text-xs text-luxury-gray">Page {adminPage} of {Math.ceil(orderTotal / adminOrdersPageSize)}</span>
+            <button type="button" disabled={adminPage >= Math.ceil(orderTotal / adminOrdersPageSize)} onClick={() => setAdminPage((page) => page + 1)} className="min-h-11 border border-luxury-border px-4 text-xs uppercase tracking-wider disabled:cursor-not-allowed disabled:opacity-50">Next</button>
+          </nav>
+        )}
+        </>
       ) : (
         <div className="mt-8 border border-dashed border-luxury-border p-10 text-center">
-          <p className="font-serif text-xl">{orderId ? 'Order not found.' : 'No orders yet.'}</p>
+          <p className="font-serif text-xl">{orderId ? 'Order not found.' : isAdmin ? 'No marketplace orders yet.' : 'No orders yet.'}</p>
           <p className="mt-2 text-sm text-luxury-gray">
             {orderId
               ? 'We could not find an order matching this reference under your account.'
-              : 'Orders placed with GOSH sellers will appear here with tracking and delivery updates.'}
+              : isAdmin
+                ? 'Orders placed with GOSH sellers will appear here.'
+                : 'Orders placed with GOSH sellers will appear here with tracking and delivery updates.'}
           </p>
           <div className="mt-5 flex flex-wrap justify-center gap-3">
             <button
@@ -546,7 +591,7 @@ export default function OrdersView({
         </div>
       )}
 
-      {confirmModalOpen && order && shipment && (
+      {!isAdmin && confirmModalOpen && order && shipment && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
           <div
             role="dialog"
@@ -625,6 +670,7 @@ export default function OrdersView({
 
 function OrderDetailCard({
   order,
+  isAdmin,
   sellerInfo,
   productById,
   onOpenSeller,
@@ -635,6 +681,7 @@ function OrderDetailCard({
   onCopySummary,
 }: {
   order: BuyerOrder;
+  isAdmin: boolean;
   sellerInfo: SellerDisplayInfo;
   productById: Map<string, Product>;
   onOpenSeller?: (slug: string) => void;
@@ -792,6 +839,10 @@ function OrderDetailCard({
         </ul>
       </div>
 
+      {isAdmin && order.buyer && (
+        <p className="mt-2 text-sm text-luxury-gray">Buyer: {getPartyName(order.buyer)}</p>
+      )}
+
       {order.deliveryAddress && (
         <div className="border-t border-luxury-border pt-5 text-sm">
           <h2 className="font-serif text-lg">Delivery address</h2>
@@ -845,7 +896,7 @@ function OrderDetailCard({
       <p className="mt-5 text-xs text-luxury-gray">
         Fee snapshot: {financial.platformFeePercent}% platform fee on the discounted product subtotal. Buyer marketplace fee: ₹0.
       </p>
-      {paymentWindowOpen && (
+      {!isAdmin && paymentWindowOpen && (
         <section className="mt-5 border border-luxury-border bg-[#FBFBFA] p-4 sm:p-5" aria-labelledby="manual-payment-heading">
           <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-luxury-gray">Manual UPI payment</p>
           <h2 id="manual-payment-heading" className="mt-1 font-serif text-lg">Arrange payment with GOSH</h2>

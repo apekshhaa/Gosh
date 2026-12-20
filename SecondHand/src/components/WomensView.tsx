@@ -3,6 +3,7 @@ import { ViewState, Product } from '../types';
 import { motion } from 'motion/react';
 import { Heart, Check, Plus } from 'lucide-react';
 import { formatINR } from '../utils/currency';
+import { isProductSoldOut } from '../utils/products';
 
 interface WomensViewProps {
   setView: (view: ViewState) => void;
@@ -254,7 +255,10 @@ export default function WomensView({
                           className="h-full w-full object-cover object-top transition-transform duration-500 group-hover:scale-102"
                           referrerPolicy="no-referrer"
                         />
-                        {product.isSoldOut && <span className="absolute inset-x-0 bottom-0 bg-black/75 py-3 text-center font-mono text-xs font-semibold tracking-[0.2em] text-white">SOLD OUT</span>}
+                        {isProductSoldOut(product) && <>
+                          <span aria-hidden="true" className="pointer-events-none absolute inset-0 bg-black/10"/>
+                          <span className="pointer-events-none absolute inset-x-0 top-1/2 -translate-y-1/2 bg-[#2d2927]/90 py-3 text-center font-mono text-xs font-bold tracking-[0.2em] text-white shadow-lg">SOLD OUT</span>
+                        </>}
 
                         {/* Heart Wishlist Overlay */}
                         <button

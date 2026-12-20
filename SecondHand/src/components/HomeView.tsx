@@ -2,6 +2,8 @@ import type { Product, ViewState } from '../types';
 import { ArrowRight } from 'lucide-react';
 import ProductImage from './ProductImage';
 import { getProductSellerName } from '../utils/sellers';
+import { isProductSoldOut } from '../utils/products';
+import { soldArchive } from '../data/soldArchive';
 
 interface Props {
   setView: (view: ViewState) => void;
@@ -15,12 +17,36 @@ interface Props {
 export default function HomeView({ setView, setSelectedProduct, onSelectCategory, products, dataState, onRetry }: Props) {
   const categories = [...new Set(products.flatMap((item) => [item.category, item.subcategory]).filter(Boolean))].slice(0, 5);
   const picks = products.slice(0, 4);
+  const heroPicks = picks.slice(0, 2);
+  for (const archivedProduct of soldArchive) {
+    if (heroPicks.length === 2) break;
+    heroPicks.push(archivedProduct);
+  }
   return <div className="pb-16">
     <section className="relative overflow-hidden bg-[#57483f] text-white">
       <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_75%_30%,rgba(221,196,165,.26),transparent_38%),linear-gradient(125deg,#57483f,#2d2927)]" aria-hidden="true"/>
       <div className="relative mx-auto grid min-h-[420px] max-w-7xl items-center gap-8 px-4 py-16 sm:px-6 md:min-h-[560px] md:grid-cols-2 md:px-12 md:py-20">
         <div><p className="text-xs uppercase tracking-[.24em] text-white/75">GOSH · pre-loved marketplace</p><h1 className="mt-5 max-w-xl font-serif text-4xl leading-[1.08] sm:text-5xl md:text-6xl">Good clothes deserve another outing.</h1><p className="mt-5 max-w-md text-sm leading-6 text-white/80">Explore one-of-a-kind pieces listed by our community. Each listing reflects its seller’s current description and availability.</p><div className="mt-8 flex flex-wrap gap-3"><button onClick={() => setView('shop')} className="inline-flex min-h-12 items-center gap-3 bg-[#f8f2e9] px-6 text-xs font-semibold uppercase tracking-widest text-[#302820]">Browse listings <ArrowRight size={16} aria-hidden="true"/></button><button onClick={() => setView('seller')} className="inline-flex min-h-12 items-center gap-3 border border-white/70 px-6 text-xs font-semibold uppercase tracking-widest">Sell with GOSH <ArrowRight size={16} aria-hidden="true"/></button></div></div>
-        <div className="hidden md:grid md:grid-cols-2 md:gap-4">{picks.slice(0, 2).map((item, index) => <button key={item.id} onClick={() => { setSelectedProduct(item); setView('detail'); }} className={'group relative overflow-hidden bg-white/10 ' + (index === 0 ? 'mt-12 aspect-[4/5]' : 'aspect-[4/5]')} aria-label={'View ' + item.title}><ProductImage src={item.image} alt="" loading="eager" className="h-full w-full object-cover opacity-90 transition-transform duration-700 group-hover:scale-105"/><span className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/70 to-transparent px-4 pb-4 pt-12 text-left font-serif text-xl">{item.title}</span></button>)}</div>
+        <div className="hidden md:grid md:grid-cols-2 md:gap-4">
+          {heroPicks.map((item, index) => {
+            const cardClass = 'group relative overflow-hidden bg-white/10 ' + (index === 0 ? 'mt-12 aspect-[4/5]' : 'aspect-[4/5]');
+            if (isProductSoldOut(item)) {
+              return <article key={item.id} className={cardClass}>
+                <ProductImage src={item.image} alt={item.title} loading="eager" className="h-full w-full object-cover transition-transform duration-700 group-hover:scale-105"/>
+                <span aria-hidden="true" className="pointer-events-none absolute inset-0 bg-black/10"/>
+                <span className="pointer-events-none absolute inset-x-3 top-1/2 -translate-y-1/2 bg-[#f8f2e9]/95 px-3 py-3 text-center font-mono text-xs font-bold tracking-[.2em] text-[#302820] shadow-lg sm:inset-x-5 sm:text-sm">SOLD OUT</span>
+                <span className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 to-transparent px-4 pb-4 pt-12 text-left">
+                  <span className="block font-serif text-xl">{item.title}</span>
+                  <span className="mt-1 block text-xs text-white/80">Sold by {getProductSellerName(item)}</span>
+                </span>
+              </article>;
+            }
+            return <button key={item.id} onClick={() => { setSelectedProduct(item); setView('detail'); }} className={cardClass} aria-label={'View ' + item.title}>
+              <ProductImage src={item.image} alt="" loading="eager" className="h-full w-full object-cover opacity-90 transition-transform duration-700 group-hover:scale-105"/>
+              <span className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/70 to-transparent px-4 pb-4 pt-12 text-left font-serif text-xl">{item.title}</span>
+            </button>;
+          })}
+        </div>
       </div>
     </section>
     <section className="mx-auto max-w-7xl px-4 py-12 sm:px-6 md:px-12 md:py-20">
