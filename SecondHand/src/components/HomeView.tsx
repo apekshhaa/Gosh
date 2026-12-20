@@ -1,6 +1,7 @@
 import type { Product, ViewState } from '../types';
 import { ArrowRight } from 'lucide-react';
 import ProductImage from './ProductImage';
+import SoldArchiveSection from './SoldArchiveSection';
 import { getProductSellerName } from '../utils/sellers';
 
 interface Props {
@@ -54,5 +55,6 @@ export default function HomeView({ setView, setSelectedProduct, onSelectCategory
       </section>
     )}
     {dataState === 'ready' && picks.length > 0 && <section className="mx-auto max-w-7xl px-4 sm:px-6 md:px-12"><div className="mb-7 flex flex-wrap items-end justify-between gap-3 border-b border-luxury-border pb-5"><div><p className="text-xs uppercase tracking-[.18em] text-luxury-gray">Recently listed</p><h2 className="mt-2 font-serif text-3xl">A few finds</h2></div><button onClick={() => setView('shop')} className="inline-flex min-h-11 items-center gap-2 text-xs uppercase tracking-wider">See all <ArrowRight size={16} aria-hidden="true"/></button></div><div className="grid grid-cols-2 gap-3 sm:grid-cols-4 sm:gap-6">{picks.map((item) => <button key={item.id} onClick={() => { setSelectedProduct(item); setView('detail'); }} className="min-w-0 text-left"><div className="aspect-[3/4] overflow-hidden bg-[#eee8df]"><ProductImage src={item.image} alt={item.title} className="h-full w-full object-cover transition-transform duration-500 hover:scale-[1.03]"/></div><p className="mt-3 truncate text-[10px] uppercase tracking-wider text-luxury-gray">{item.brand || 'Pre-loved listing'} · Size {item.sizeLabel || item.size}</p><h3 className="mt-1 line-clamp-2 break-words font-serif text-base sm:text-lg">{item.title}</h3><p className="mt-1 truncate text-xs text-luxury-gray">Sold by {getProductSellerName(item)}</p><p className="mt-2 font-mono text-sm">₹{item.price.toLocaleString('en-IN')}</p></button>)}</div></section>}
+    <div className="mx-auto max-w-7xl px-4 sm:px-6 md:px-12"><SoldArchiveSection /></div>
   </div>;
 }

@@ -3,6 +3,7 @@ import type { Product, ViewState } from '../types';
 import { formatINR } from '../utils/currency';
 import { BadgeCheck, Heart, SlidersHorizontal, X } from 'lucide-react';
 import ProductImage from './ProductImage';
+import SoldArchiveSection from './SoldArchiveSection';
 import { getProductSellerId, getProductSellerName } from '../utils/sellers';
 
 interface Props {
@@ -144,6 +145,7 @@ export default function ShopView({ setView, setSelectedProduct, initialSearchQue
           {pages > 1 && <nav aria-label="Listing pages" className="mt-10 flex flex-wrap items-center justify-center gap-2">{Array.from({ length: pages }, (_, index) => index + 1).map((value) => <button key={value} onClick={() => { setPage(value); window.scrollTo({ top: 0, behavior: 'smooth' }); }} aria-current={page === value ? 'page' : undefined} className={'min-h-11 min-w-11 border px-3 text-sm ' + (page === value ? 'bg-luxury-charcoal text-white' : 'border-luxury-border')}>{value}</button>)}</nav>}
         </div>
       </>}
+      <SoldArchiveSection />
     </div>
   </section>;
 }
